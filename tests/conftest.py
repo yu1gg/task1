@@ -1,8 +1,10 @@
 import os
+from secrets import token_urlsafe
 
 os.environ["DATABASE_URL"] = "sqlite:///./test_app.db"
-os.environ["SESSION_SECRET"] = "test-secret"
+os.environ["SESSION_SECRET"] = token_urlsafe(32)
 os.environ["TEACHER_INVITE_CODE"] = "teacher-secret"
+os.environ["SESSION_COOKIE_SECURE"] = "false"
 os.environ["DEEPSEEK_API_KEY"] = "test-key"
 os.environ["INTERVIEW_WORKER_ENABLED"] = "false"
 os.environ["RESUME_EXPORT_WORKER_ENABLED"] = "false"

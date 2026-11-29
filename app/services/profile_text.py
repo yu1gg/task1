@@ -1,3 +1,6 @@
+from itertools import zip_longest
+
+
 def _split_lines(text: str) -> list[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
@@ -126,3 +129,18 @@ def format_skills(items: list[dict]) -> str:
             f"{item.get('name', '')} | {level} | {item.get('evidence', '')}"
         )
     return "\n".join(lines)
+
+
+def skill_form_rows(names: list[str], levels: list[str], evidence: list[str]) -> list[dict]:
+    return [
+        {"name": name, "level": int(level) if level in ("1", "2", "3", "4", "5") else 3, "evidence": proof}
+        for name, level, proof in zip_longest(names, levels, evidence, fillvalue="")
+    ]
+
+
+def parse_skill_rows(rows: list[dict]) -> list[dict]:
+    return [
+        {"name": row["name"].strip(), "level": row["level"], "evidence": row["evidence"].strip()}
+        for row in rows
+        if row["name"].strip()
+    ]

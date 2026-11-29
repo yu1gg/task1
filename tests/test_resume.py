@@ -81,17 +81,51 @@ def test_empty_profile_does_not_call_llm():
     assert llm.calls == []
 
 
+def test_blank_source_entries_do_not_count_as_resume_facts():
+    user, profile, job = sources()
+    profile.summary = "   "
+    profile.skills_json = [{"name": " ", "evidence": ""}]
+    profile.projects_json = [{"description": "\n"}]
+    profile.awards_json = [{"name": " "}]
+    llm = FakeLLM([])
+    with pytest.raises(ValueError, match="资料为空"):
+        generate_resume(user, profile, job, llm)
+    assert llm.calls == []
+
+
 def test_upstream_failure_preserved():
     with pytest.raises(LLMError, match="timeout"):
         generate_resume(*sources(), FakeLLM([LLMError("timeout")]))
 
 
-def test_long_source_not_silently_truncated():
+@pytest.mark.parametrize(("section", "length"), [
+    ("个人简介", 150), ("技能", 121), ("项目经历", 61),
+])
+def test_long_source_rejected_before_ai_call(section, length):
     user, profile, job = sources()
-    profile.projects_json[0]["description"] = "字" * 61
-    bad = selection(projects=[{"id": 0, "lines": [0]}])
-    with pytest.raises(LLMError):
-        generate_resume(user, profile, job, FakeLLM([bad] * 3))
+    if section == "个人简介":
+        profile.summary = "字" * length
+    elif section == "技能":
+        profile.skills_json[0]["evidence"] = "字" * length
+    else:
+        profile.projects_json[0]["description"] = "字" * length
+    llm = FakeLLM([])
+    with pytest.raises(ValueError, match=section):
+        generate_resume(user, profile, job, llm)
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize("data", [
+    {"name": "张\x00三"},
+    {"summary": "简\x0b介"},
+    {"skills": [{"name": "Python", "evidence": "证\x85据"}]},
+    {"internships": [{"bullets": ["测\uffff试"]}]},
+    {"awards": ["获\x7f奖"]},
+])
+def test_schema_rejects_unsafe_document_text(data):
+    with pytest.raises(ValidationError) as error:
+        ResumeContent.model_validate({"name": "学生", **data})
+    assert error.value.errors(include_input=False)[0]["type"] == "unsafe_document_text"
 
 
 def test_schema_rejects_extra_and_limits():
@@ -108,3 +142,11 @@ def test_schema_total_body_limit():
                 "bullets": ["字" * 60] * 3}] * 3
     with pytest.raises(ValidationError, match="1200"):
         ResumeContent(name="同学", projects=entries)
+
+
+def test_generation_cleans_existing_account_name_for_resume():
+    user, profile, job = sources()
+    user.real_name = "张\x00三"
+    content = generate_resume(user, profile, job, FakeLLM([selection()]))
+    assert content.name == "张三"
+    assert user.real_name == "张\x00三"

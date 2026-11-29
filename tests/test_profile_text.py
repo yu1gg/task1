@@ -6,7 +6,9 @@ from app.services.profile_text import (
     parse_awards,
     parse_blocks,
     parse_education,
+    parse_skill_rows,
     parse_skills,
+    skill_form_rows,
 )
 
 
@@ -75,3 +77,15 @@ def test_pipe_heavy_description_without_blank_line_stays_in_description():
     assert len(items) == 2
     assert items[0]["description"] == "技术栈 | FastAPI | Vue"
     assert items[1]["name"] == "Q"
+
+
+def test_structured_skills_trim_values_and_keep_evidence_separator():
+    rows = skill_form_rows(
+        ["  Python  ", "", "SQL"],
+        ["2", "4", "-1"],
+        ["  Project | API  ", "", ""],
+    )
+    assert parse_skill_rows(rows) == [
+        {"name": "Python", "level": 2, "evidence": "Project | API"},
+        {"name": "SQL", "level": 3, "evidence": ""},
+    ]

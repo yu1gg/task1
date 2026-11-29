@@ -18,6 +18,8 @@
   {% endif %}
 </div>
 
+{% if quota_error %}<div class="alert alert-warning" role="alert">{{ quota_error }}</div>{% endif %}
+{% if can_edit %}<p>今日剩余 {{ quota_remaining }} 次 AI 技能提取，额度于北京时间 00:00 重置。</p>{% endif %}
 <div class="row g-3">
   {% if user and user.role == 'teacher' %}
   <div class="col-12"><a class="btn btn-primary" href="/teacher/jobs/{{ job.id }}/matches">学生匹配与批量简历</a></div>

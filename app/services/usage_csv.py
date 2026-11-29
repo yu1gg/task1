@@ -7,14 +7,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models import UsageEvent, User
+from app.services.export_safety import safe_cell
 from app.services.teacher_matching import parse_date
 
 BEIJING = timezone(timedelta(hours=8))
-
-
-def safe_cell(value):
-    text = '' if value is None else str(value)
-    return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) else text
 
 
 def beijing_time(value):
@@ -41,7 +37,9 @@ def filtered_usage(user_id=None, event_type='', start_date='', end_date=''):
     if len(event_type) > 64 or any(ord(c) < 32 for c in event_type):
         raise HTTPException(422, '事件类型应为不超过64字符的文本')
     stmt = select(UsageEvent, User.real_name).outerjoin(User, User.id == UsageEvent.user_id).where(
-        UsageEvent.created_at >= start, UsageEvent.created_at < end)
+        UsageEvent.created_at >= start, UsageEvent.created_at < end,
+        ~UsageEvent.event_type.startswith("quota_", autoescape=True),
+    )
     if user_id is not None:
         stmt = stmt.where(UsageEvent.user_id == user_id)
     if event_type:

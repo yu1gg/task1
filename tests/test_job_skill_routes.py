@@ -1,10 +1,13 @@
+import re
+
+import httpx
 import pytest
 from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.main import app
 from app.models import JobSkill
-from app.services.llm import LLMError, get_llm_client
+from app.services.llm import LLMClient, LLMError, get_llm_client
 from tests.helpers import make_student, make_teacher
 
 JOB_DATA = {
@@ -145,7 +148,8 @@ def test_extract_llm_error_preserves_existing_skills(client, fake_llm):
         app.dependency_overrides.clear()
 
     assert response.status_code == 200
-    assert "boom" in response.text
+    assert "暂时无法提取技能，请稍后重试。参考编号：" in response.text
+    assert "boom" not in response.text
     assert skill_count(job_id) == 2
 
 
@@ -221,3 +225,54 @@ def test_update_skills_caps_rows(client):
     )
     assert response.status_code == 303
     assert skill_count(job_id) == 30
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_category", "expected_status"),
+    [
+        ("http_status", "provider_http", 401),
+        ("network", "provider_connection", None),
+        ("validation", "invalid_response", None),
+        ("configuration", "missing_configuration", None),
+    ],
+)
+def test_skill_extraction_failure_has_safe_diagnostics(
+    client, monkeypatch, caplog, failure, expected_category, expected_status,
+):
+    make_teacher(client)
+    job_url = f"/jobs/{create_job(client)}"
+    private_data = "fake-token private@example.invalid synthetic-provider-prompt"
+
+    def provider(request):
+        if failure == "http_status":
+            response = httpx.Response(401, text=private_data)
+            raise httpx.HTTPStatusError(private_data, request=request, response=response)
+        if failure == "network":
+            raise httpx.ConnectError(private_data, request=request)
+        content = f'{{"skills": ["{private_data}"]}}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    llm = LLMClient(
+        api_key="" if failure == "configuration" else "test-key",
+        base_url="https://provider.example.invalid",
+        model="test-model",
+        max_retries=0,
+        transport=httpx.MockTransport(provider),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_llm_client, lambda: llm)
+
+    response = client.post(f"{job_url}/extract-skills", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == job_url
+    page = client.get(job_url)
+    assert page.status_code == 200
+    for marker in private_data.split():
+        assert marker not in page.text
+        assert marker not in caplog.text
+    reference = re.search(r"暂时无法提取技能，请稍后重试。参考编号：([0-9a-f]{32})", page.text)
+    assert reference is not None
+    (record,) = [record for record in caplog.records if record.name == "app.routers.jobs"]
+    assert reference[1] in record.getMessage()
+    assert f"category={expected_category}" in record.getMessage()
+    assert f"provider_status={expected_status}" in record.getMessage()
+    assert record.exc_info is None

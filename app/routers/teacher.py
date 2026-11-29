@@ -1,7 +1,7 @@
 from uuid import uuid4
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session, selectinload
 from app.auth import require_teacher
 from app.config import settings
 from app.db import get_db, SessionLocal
+from app.http_params import DatabaseId
 from app.models import Job, UsageEvent, User
+from app.services import quota
+from app.services.explanation_cache import ExplanationCache, explanation_key
 from app.services.llm import LLMClient, LLMError, get_llm_client
 from app.services.matching import compute_match
 from app.services.teacher_matching import explain_match, parse_date
@@ -18,6 +21,8 @@ from app.services.usage_csv import beijing_time, csv_chunks, filtered_usage
 from app.templating import render
 
 router = APIRouter(prefix='/teacher')
+MAX_USAGE_PAGE = 10000
+explanation_cache = ExplanationCache()
 
 
 def stream_usage(stmt):
@@ -46,7 +51,7 @@ def job_or_404(db, job_id):
 
 
 @router.get('/jobs/{job_id}/matches')
-def matches(job_id: int, request: Request, available_by: str = '',
+def matches(job_id: DatabaseId, request: Request, available_by: str = '',
             user: User = Depends(require_teacher), db: Session = Depends(get_db)):
     job = job_or_404(db, job_id)
     cutoff = parse_date(available_by) if available_by else None
@@ -65,11 +70,13 @@ def matches(job_id: int, request: Request, available_by: str = '',
     rows.sort(key=lambda row: (-row['match'].score, row['student'].id))
     return render(request, 'teacher/matches.html', {'job': job, 'rows': rows,
                   'available_by': available_by, 'request_key': uuid4().hex,
-                  'llm_configured': bool(settings.deepseek_api_key)})
+                  'llm_configured': bool(settings.deepseek_api_key),
+                  'explanation_remaining': quota.remaining(db, user.id, quota.EXPLANATION),
+                  'export_remaining': quota.remaining(db, user.id, quota.EXPORT_ITEMS)})
 
 
 @router.post('/jobs/{job_id}/students/{student_id}/explanation')
-def explanation(job_id: int, student_id: int, user: User = Depends(require_teacher),
+def explanation(job_id: DatabaseId, student_id: DatabaseId, response: Response, user: User = Depends(require_teacher),
                 db: Session = Depends(get_db), llm: LLMClient = Depends(get_llm_client)):
     job = job_or_404(db, job_id)
     student = db.get(User, student_id)
@@ -78,21 +85,30 @@ def explanation(job_id: int, student_id: int, user: User = Depends(require_teach
     if not job.skills:
         raise HTTPException(422, '岗位尚未分析技能，请先分析')
     skills = student.profile.skills_json or [] if student.profile else []
-    try:
-        return explain_match(skills, job.skills, llm)
-    except LLMError:
-        raise HTTPException(502, '匹配解释暂不可用，请稍后重试') from None
+    key = explanation_key(user.id, job, student, skills)
+
+    def generate():
+        if getattr(llm, 'api_key', True):
+            quota.reserve_provider_call(db, user.id, quota.EXPLANATION)
+        try:
+            return explain_match(skills, job.skills, llm)
+        except LLMError:
+            raise HTTPException(502, '匹配解释暂不可用，请稍后重试') from None
+
+    result = explanation_cache.get_or_create(key, generate)
+    response.headers['X-RateLimit-Remaining'] = str(quota.remaining(db, user.id, quota.EXPLANATION))
+    return result
 
 
 @router.get('/usage')
 def usage(request: Request, user_id: int | None = Depends(optional_user_id), event_type: str = '',
-          start_date: str = '', end_date: str = '', page: int = Query(1, ge=1),
+          start_date: str = '', end_date: str = '', page: int = Query(1, ge=1, le=MAX_USAGE_PAGE),
           user: User = Depends(require_teacher), db: Session = Depends(get_db)):
     stmt = filtered_usage(user_id, event_type, start_date, end_date)
     rows = db.execute(stmt.offset((page - 1) * 50).limit(51)).all()
     filters = dict(user_id=user_id, event_type=event_type, start_date=start_date, end_date=end_date)
     query = urlencode({key: value for key, value in filters.items() if value is not None})
-    return render(request, 'teacher/usage.html', {'rows': rows[:50], 'has_next': len(rows) > 50,
+    return render(request, 'teacher/usage.html', {'rows': rows[:50], 'has_next': page < MAX_USAGE_PAGE and len(rows) > 50,
                   'page': page, 'query': query, 'filters': filters, 'beijing_time': beijing_time})
 
 

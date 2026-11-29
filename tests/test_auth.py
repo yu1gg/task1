@@ -1,8 +1,11 @@
+from secrets import token_urlsafe
+
+import pytest
 from sqlalchemy import select
 
 from app.db import SessionLocal
 from app.models import UsageEvent, User
-from tests.helpers import login, make_student, make_teacher, register
+from tests.helpers import login, make_alumni, make_student, register
 
 
 def test_register_student_and_login(client):
@@ -44,19 +47,22 @@ def test_teacher_requires_invite_code(client):
 
     response = client.get("/register")
     assert "教师邀请码错误" in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(User).where(User.username == "teacher_bad")) is None
 
 
-def test_teacher_registration_disabled_when_no_invite_code(client, monkeypatch):
+@pytest.mark.parametrize("invite_code", ["", "   ", "change-me-to-a-strong-code"])
+def test_teacher_registration_disabled_without_private_invite(client, monkeypatch, invite_code):
     from app.config import settings
 
-    monkeypatch.setattr(settings, "teacher_invite_code", "")
+    monkeypatch.setattr(settings, "teacher_invite_code", invite_code)
 
     response = register(
         client,
         username="teacher_disabled",
         real_name="未开启老师",
         role="teacher",
-        teacher_code="",
+        teacher_code=invite_code,
         major="",
         grade="",
     )
@@ -64,14 +70,29 @@ def test_teacher_registration_disabled_when_no_invite_code(client, monkeypatch):
 
     response = client.get("/register")
     assert "教师注册未开启" in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(User).where(User.username == "teacher_disabled")) is None
 
 
-def test_teacher_can_register_with_invite_code(client):
-    response = make_teacher(client)
+def test_teacher_can_register_with_invite_code(client, monkeypatch):
+    from app.config import settings
+
+    invite_code = token_urlsafe(32)
+    monkeypatch.setattr(settings, "teacher_invite_code", invite_code)
+    response = register(client, role="teacher", real_name="李老师", teacher_code=invite_code)
     assert response.status_code == 303
     response = client.get("/dashboard")
     assert response.status_code == 200
     assert "李老师" in response.text
+
+
+def test_student_and_alumni_registration_work_without_invite_code(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "teacher_invite_code", "")
+    assert make_student(client).headers["location"] == "/dashboard"
+    client.post("/logout", follow_redirects=False)
+    assert make_alumni(client).headers["location"] == "/dashboard"
 
 
 def test_password_is_hashed_and_not_stored_plaintext(client):
@@ -187,3 +208,11 @@ def test_teacher_can_register_with_non_ascii_invite_code(client, monkeypatch):
 
     response = client.get("/register")
     assert "教师邀请码错误" in response.text
+
+
+def test_registration_rejects_name_with_control_characters(client):
+    response = register(client, username="bad_name", real_name="张\x00三")
+    assert response.status_code == 422
+    assert "控制字符" in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(User).where(User.username == "bad_name")) is None

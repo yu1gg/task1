@@ -4,7 +4,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from app.schemas import ResumeContent, _resume_string_length
+from app.schemas import RESUME_BULLET_LIMIT, RESUME_TEXT_LIMIT, ResumeContent, _resume_string_length
+from app.services.document_text import clean_document_text, contains_unsafe_text
 from app.services.llm import LLMError, LLMProtocol, chat_json_for
 
 SourceId = Annotated[int, Field(strict=True, ge=0)]
@@ -54,27 +55,76 @@ def _experiences(items, selections):
             for item, entry in zip(chosen, selections)]
 
 
-def generate_resume(user, profile, job, llm: LLMProtocol) -> ResumeContent:
+class ResumeSourceError(ValueError):
+    """The current source needs correction before it can be sent to the model."""
+
+
+def _source_text(value, label, limit=RESUME_TEXT_LIMIT):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or contains_unsafe_text(value):
+        raise ResumeSourceError(f"{label}包含无效内容或控制字符，请修改资料后重试。")
+    text = value.strip()
+    if limit is not None and len(text) > limit:
+        raise ResumeSourceError(f"{label}每项最多 {limit} 字，请精简资料后重试。")
+    return text
+
+
+def _entries(profile, section, label):
+    values = getattr(profile, section + "_json", None) or []
+    if not isinstance(values, list) or any(not isinstance(item, dict) for item in values):
+        raise ResumeSourceError(f"{label}格式无效，请重新填写后重试。")
+    return values
+
+
+def prepare_resume_source(user, profile, job):
+    """Validate fixed fields and all selectable facts without calling the provider."""
     if profile is None:
-        raise ValueError("请先完善个人资料")
-    source = {"summary": profile.summary or ""}
-    for section, fields in {
-        "education": ("school", "major", "degree", "period"),
-        "skills": ("name", "evidence"),
-        "projects": ("name", "role", "period"),
-        "internships": ("company", "role", "period"),
-    }.items():
+        raise ResumeSourceError("请先完善个人资料再生成简历。")
+    name, title = user.real_name, job.title
+    try:
+        identity = ResumeContent(
+            name=clean_document_text(name) if isinstance(name, str) else name,
+            target_job=clean_document_text(title) if isinstance(title, str) else title,
+        )
+    except ValidationError as exc:
+        invalid = {error["loc"][0] for error in exc.errors(include_input=False)}
+        message = ("学生姓名无法用于简历，请联系管理员更正。" if "name" in invalid
+                   else "目标岗位名称无法用于简历，请联系发布者修正。")
+        raise ResumeSourceError(message) from None
+
+    source = {"summary": _source_text(profile.summary, "个人简介")}
+    for section, label, fields in (
+        ("education", "教育经历", ("school", "major", "degree", "period")),
+        ("skills", "技能", ("name", "evidence")),
+        ("projects", "项目经历", ("name", "role", "period")),
+        ("internships", "实习经历", ("company", "role", "period")),
+    ):
         entries = []
-        for item in getattr(profile, section + "_json") or []:
-            entry = {field: item.get(field, "") for field in fields}
+        for item in _entries(profile, section, label):
+            entry = {field: _source_text(item.get(field), label) for field in fields}
             if section in ("projects", "internships"):
-                entry["bullets"] = [line.strip() for line in item.get("description", "").splitlines() if line.strip()]
-            entries.append(entry)
+                description = _source_text(item.get("description"), label, limit=None)
+                entry["bullets"] = [
+                    _source_text(line, f"{label}的单行描述", RESUME_BULLET_LIMIT)
+                    for line in description.splitlines() if line.strip()
+                ]
+            if any(entry.values()):
+                entries.append(entry)
         source[section] = entries
-    source["awards"] = [item.get("name", "") for item in profile.awards_json or []]
+
+    source["awards"] = [
+        award for item in _entries(profile, "awards", "奖项荣誉")
+        if (award := _source_text(item.get("name"), "奖项荣誉"))
+    ]
     if not any(source.values()):
-        raise ValueError("请先完善个人资料")
-    job_data = {"title": job.title, "description": job.description[:4000],
+        raise ResumeSourceError("资料为空，请先完善个人资料再生成简历。")
+    return identity, source
+
+
+def generate_resume(user, profile, job, llm: LLMProtocol) -> ResumeContent:
+    identity, source = prepare_resume_source(user, profile, job)
+    job_data = {"title": identity.target_job, "description": job.description[:4000],
                 "requirements": job.requirements[:4000],
                 "skills": [skill.name for skill in job.skills]}
     available_ids: dict[str, object] = {
@@ -96,7 +146,7 @@ def generate_resume(user, profile, job, llm: LLMProtocol) -> ResumeContent:
         data = chat_json_for(llm, SYSTEM_PROMPT, prompt, ResumeSelection)
         try:
             selected = ResumeSelection.model_validate(data)
-            result = {"name": user.real_name, "target_job": job.title,
+            result = {"name": identity.name, "target_job": identity.target_job,
                       "summary": source["summary"] if selected.summary else ""}
             for section in ("education", "skills", "awards"):
                 result[section] = _pick(source[section], getattr(selected, section))

@@ -5,6 +5,7 @@
 {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
 <div class="card mb-4"><div class="card-body">
   <h2 class="h5">按目标岗位生成</h2>
+  <p>今日剩余 {{ quota_remaining }} 次 AI 简历生成，额度于北京时间 00:00 重置。</p>
   <p class="text-muted">AI 从你的真实资料中摘选、排序，不编写新经历。请先<a href="/profile">完善资料</a>，生成后核对并补充联系方式。</p>
   {% if jobs %}
   <form method="post" action="/resumes/generate" id="generate-resume" class="d-flex gap-2 flex-wrap">

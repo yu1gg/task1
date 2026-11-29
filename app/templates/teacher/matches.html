@@ -5,7 +5,8 @@
 <form method="get" class="d-flex gap-2 flex-wrap align-items-end mb-3"><label class="form-label">最迟到岗日期 <input class="form-control" type="date" name="available_by" value="{{ available_by }}"></label><button class="btn btn-outline-primary mb-2">筛选</button></form>
 {% if not job.skills %}<p>岗位尚未分析技能，暂不提供有效匹配分数。</p>{% endif %}
 {% if not llm_configured %}<p>请配置 DEEPSEEK_API_KEY 后生成简历或 AI 解释；规则排名可正常查看。</p>{% endif %}
-<form method="post" action="/teacher/jobs/{{ job.id }}/resume-exports">
+<p>今日剩余 <span id="explanation-remaining">{{ explanation_remaining }}</span> 次新 AI 解释和 {{ export_remaining }} 个学生简历导出名额，额度于北京时间 00:00 重置。</p>
+<form id="export-form" method="post" action="/teacher/jobs/{{ job.id }}/resume-exports">
 <input type="hidden" name="request_key" value="{{ request_key }}">
 <p>勾选学生后生成简历任务，每次最多10人。</p>
 <div class="table-responsive"><table class="table table-hover align-middle" style="min-width:960px"><thead><tr><th>选择</th><th>姓名</th><th>专业</th><th>年级</th><th>规则分</th><th>技能差距</th><th>到岗日期</th><th>AI解释</th></tr></thead><tbody>
@@ -19,6 +20,7 @@
 </tr>{% else %}<tr><td colspan="8">暂无符合条件的学生</td></tr>{% endfor %}
 </tbody></table></div>
 <button class="btn btn-primary" type="submit" {% if not llm_configured %}disabled{% endif %}>为选中学生生成简历（最多10人）</button>
+<p id="export-create-error" class="text-danger mt-2" role="alert"></p>
 </form>
 <script>
 document.querySelectorAll('.explain').forEach(button => button.addEventListener('click', async () => {
@@ -28,13 +30,38 @@ document.querySelectorAll('.explain').forEach(button => button.addEventListener(
   try {
     const response = await fetch(button.dataset.url, {method: 'POST'});
     const data = await response.json();
+    const remaining = response.headers.get('X-RateLimit-Remaining');
+    if (remaining !== null) document.getElementById('explanation-remaining').textContent = remaining;
     target.textContent = response.ok ? '匹配原因：' + data.reasons.join('；') + '\n建议：' + data.suggestions.join('；') : (typeof data.detail === 'string' ? data.detail : '解释生成失败');
   } catch (_) { target.textContent = '网络异常，请稍后重试'; }
   finally { button.disabled = false; }
 }));
-document.querySelector('form[method="post"]').addEventListener('submit', event => {
-  const count = document.querySelectorAll('input[name="student_ids"]:checked').length;
-  if (count < 1 || count > 10) { event.preventDefault(); alert('请选择1至10名学生'); }
+const exportForm = document.getElementById('export-form');
+const exportError = document.getElementById('export-create-error');
+exportForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const body = new URLSearchParams(new FormData(exportForm));
+  const count = body.getAll('student_ids').length;
+  if (count < 1 || count > 10) {
+    exportError.textContent = '请选择1至10名学生';
+    return;
+  }
+  const button = exportForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  exportError.textContent = '';
+  try {
+    const response = await fetch(exportForm.action, {method: 'POST', body});
+    if (response.redirected) {
+      window.location.assign(response.url);
+      return;
+    }
+    const data = await response.json();
+    exportError.textContent = typeof data.detail === 'string' ? data.detail : '创建导出任务失败，请重试。';
+  } catch (_) {
+    exportError.textContent = '创建导出任务失败，请重试。';
+  } finally {
+    button.disabled = false;
+  }
 });
 </script>
 {% endblock %}

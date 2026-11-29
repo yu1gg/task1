@@ -18,12 +18,15 @@ def test_media_root(tmp_path,monkeypatch):
     assert audio.media_root().is_dir()
 
 
-def fake_runner(duration=1,streams=None):
+def fake_runner(duration=1,streams=None,format_name='wav'):
     def run(args,**kwargs):
         assert kwargs.get('shell',False) is False
         assert kwargs['timeout']<=30
         if '-show_streams' in args:
-            return subprocess.CompletedProcess(args,0,json.dumps({'streams':streams if streams is not None else [{'codec_type':'audio'}]}),'')
+            return subprocess.CompletedProcess(args,0,json.dumps({
+                'streams': streams if streams is not None else [{'codec_type':'audio'}],
+                'format': {'format_name': format_name},
+            }),'')
         assert '-nostdin' in args and args[args.index('-protocol_whitelist')+1]=='file,pipe'
         assert args[args.index('-t')+1]=='91'
         with wave.open(str(args[-1]),'wb') as out:
@@ -89,3 +92,16 @@ def test_invalid_probe_output(tmp_path,monkeypatch,streams):
     monkeypatch.setattr(audio,'check_tools',lambda:True)
     monkeypatch.setattr(audio.subprocess,'run',fake_runner(streams=streams))
     with pytest.raises(audio.AudioError): audio.normalize_audio(source,tmp_path/'out')
+
+def test_normalize_mp3_with_attached_cover(tmp_path, monkeypatch):
+    source = tmp_path / 'covered.mp3'
+    source.write_bytes(b'audio')
+    monkeypatch.setattr(audio, 'check_tools', lambda: True)
+    streams = [
+        {'codec_type': 'audio', 'codec_name': 'mp3'},
+        {'codec_type': 'video', 'disposition': {'attached_pic': 1}},
+    ]
+    monkeypatch.setattr(audio.subprocess, 'run', fake_runner(streams=streams, format_name='mp3'))
+    output = tmp_path / 'out.wav'
+    audio.normalize_audio(source, output)
+    assert output.is_file()

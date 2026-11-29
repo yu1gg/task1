@@ -44,3 +44,11 @@ def test_exports_a4_chinese_font_and_hides_empty_sections():
     assert normal.paragraph_format.keep_together
     assert "教育经历" not in [p.text for p in document.paragraphs]
     assert "实习经历" not in [p.text for p in document.paragraphs]
+
+
+def test_export_fallback_cleans_legacy_control_characters():
+    content = ResumeContent.model_construct(name="张\x00三", summary="第一行\x0b\n第二行")
+    document = Document(BytesIO(export_resume_docx(content)))
+    paragraphs = [p.text for p in document.paragraphs]
+    assert "张三" in paragraphs
+    assert "第一行\n第二行" in paragraphs

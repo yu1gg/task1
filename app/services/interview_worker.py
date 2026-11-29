@@ -3,13 +3,15 @@ from datetime import datetime
 from pathlib import Path
 import threading
 import logging
+from time import monotonic
 from uuid import uuid4
 from sqlalchemy import select, update
 from app.db import SessionLocal
 from app.models import Interview, InterviewTurn, UsageEvent
 from app.services.llm import get_llm_client
-from app.services.speech import get_speech_client
-from app.services.audio import normalize_audio, resolve_media, media_root
+from app.services.speech import NoSpeechError, get_speech_client
+from app.services.audio import AudioError, InvalidAudioError, normalize_audio, resolve_media, media_root
+from app.services.interview_retention import InterviewRetention, visible_interview
 from app.services.interview_ai import generate_question, evaluate_answer, build_report
 
 logger = logging.getLogger(__name__)
@@ -56,19 +58,44 @@ class InterviewWorker:
                 raise RuntimeError('Interview consumer cannot join itself')
             thread.join()
 
+    def is_running(self):
+        thread = self._thread
+        return thread is not None and thread.is_alive() and not self._stop.is_set()
+
     def _loop(self):
+        retention = InterviewRetention(self.sessions)
+        next_sweep = 0
+        needs_recovery = False
         try:
             while not self._stop.is_set():
+                if needs_recovery:
+                    try:
+                        self.recover()
+                        needs_recovery = False
+                    except Exception:
+                        logger.error('interview_worker_recovery_failed')
+                        self._stop.wait(1)
+                        continue
+                if monotonic() >= next_sweep:
+                    next_sweep = monotonic() + 60
+                    try:
+                        retention.sweep()
+                    except Exception:
+                        logger.error('interview_retention_sweep_failed')
                 try:
                     worked = self.run_once()
                 except Exception:
                     # Provider exceptions may include user text or credentials.
                     logger.error('interview_worker_iteration_failed')
+                    needs_recovery = True
                     worked = False
                 if not worked:
                     self._stop.wait(1)
         finally:
-            _consumer_lock.release()
+            try:
+                retention.close()
+            finally:
+                _consumer_lock.release()
 
     def _tts(self, text):
         name = None
@@ -92,10 +119,12 @@ class InterviewWorker:
 
     def _claim(self, model, old, new):
         with self.sessions() as db:
-            key = db.scalar(select(model.id).where(model.status == old).order_by(model.id).limit(1))
+            visible = (visible_interview() if model is Interview else
+                       InterviewTurn.interview_id.in_(select(Interview.id).where(visible_interview())))
+            key = db.scalar(select(model.id).where(model.status == old, visible).order_by(model.id).limit(1))
             if key is None:
                 return None
-            changed = db.execute(update(model).where(model.id == key, model.status == old).values(status=new)).rowcount
+            changed = db.execute(update(model).where(model.id == key, model.status == old, visible).values(status=new)).rowcount
             db.commit()
             return key if changed else None
 
@@ -159,14 +188,17 @@ class InterviewWorker:
                 previous = db.scalars(select(InterviewTurn).where(InterviewTurn.interview_id == parent, InterviewTurn.status == 'completed').order_by(InterviewTurn.seq.desc()).limit(3)).all()
                 history = [dict(question=t.question, transcript=t.answer_transcript, feedback=t.ai_feedback) for t in reversed(previous)]
             if not transcript:
-                original = resolve_media(source)
+                try:
+                    original = resolve_media(source)
+                except AudioError:
+                    raise InvalidAudioError('回答文件缺失，请重新上传。') from None
                 if not original.is_file():
-                    raise FileNotFoundError()
+                    raise InvalidAudioError('回答文件缺失，请重新上传。')
                 temporary = media_root()/(uuid4().hex+'.wav')
                 normalize_audio(original, temporary)
                 transcript = self.speech.transcribe(temporary)
                 if not transcript or not transcript.strip():
-                    raise ValueError('empty transcript')
+                    raise NoSpeechError('未识别到有效语音，请重新录制并上传。')
                 with self.sessions() as db:
                     db.execute(update(InterviewTurn).where(InterviewTurn.id == key, InterviewTurn.status == 'processing').values(answer_transcript=transcript))
                     db.commit()
@@ -185,8 +217,12 @@ class InterviewWorker:
                 adopted = bool(changed)
         except Exception as exc:
             logger.warning('interview_answer_failed id=%s error_type=%s', key, type(exc).__name__)
+            invalid = isinstance(exc, (InvalidAudioError, NoSpeechError))
+            status = 'invalid_audio' if invalid else 'failed'
+            message = str(exc) if invalid else '回答处理失败，请稍后重试。'
             with self.sessions() as db:
-                db.execute(update(InterviewTurn).where(InterviewTurn.id == key, InterviewTurn.status == 'processing').values(status='failed', error_message='回答处理失败，请稍后重试。'))
+                db.execute(update(InterviewTurn).where(InterviewTurn.id == key, InterviewTurn.status == 'processing')
+                           .values(status=status, error_message=message))
                 db.commit()
         finally:
             if not adopted:

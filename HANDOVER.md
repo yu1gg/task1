@@ -141,8 +141,11 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 | 变量 | 用途/操作 |
 |---|---|
 | `DATABASE_URL`、`DATA_DIR` | SQLite 与本地文件位置；保持备份范围一致 |
-| `SESSION_SECRET` | `<本机强随机值>`，不能使用开发默认值 |
-| `TEACHER_INVITE_CODE` | `<私下设置的邀请码>`；空值关闭教师注册 |
+| `SESSION_SECRET` | 必填，至少 32 字符。私下生成随机值，轮换后用户需重新登录 |
+| `SESSION_COOKIE_SECURE` | HTTPS 部署设为 `true`，本机 HTTP 保持默认 `false` |
+| `APP_ENV` | 本机用 `local`，生产设为 `production` 以关闭 OpenAPI、Swagger UI 和 ReDoc |
+| `LOCAL_AI_HEALTH_TOKEN` | 仅用于 `/healthz/local-ai` 的 `X-Local-AI-Health-Token` 请求头。本机启动器在留空时为本次启动生成随机值。手动配置时使用随机的可见 ASCII 字符 |
+| `TEACHER_INVITE_CODE` | 单独生成随机值并私下分发。空值或历史示例值关闭教师注册 |
 | `DEEPSEEK_API_KEY` | `<本机密钥>`；岗位拆解、简历、解释、面试 AI |
 | `DEEPSEEK_BASE_URL`、`LLM_MODEL` | DeepSeek 接口地址与模型 |
 | `LLM_TIMEOUT_SECONDS`、`LLM_MAX_RETRIES` | 模型超时和重试 |
@@ -152,7 +155,13 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 | `FFMPEG_PATH`、`FFPROBE_PATH` | 两个可执行文件的完整路径或 PATH 命令名 |
 | `INTERVIEW_QUESTION_COUNT` | 默认 5，允许 5–8 |
 | `INTERVIEW_WORKER_ENABLED` | 面试消费者，默认启用 |
+| `INTERVIEW_RETENTION_DAYS` | 面试自创建起保留的天数，默认 30 天 |
+| `INTERVIEW_MEDIA_MIN_FREE_MIB` | 音频目录所在磁盘的可用空间告警阈值，默认 512 MiB |
 | `RESUME_EXPORT_WORKER_ENABLED` | 导出消费者，默认启用；测试可关闭 |
+| `QUOTA_RESUME_DAILY`、`QUOTA_INTERVIEW_DAILY`、`QUOTA_JOB_SKILLS_DAILY` | 每账户每日默认生成 10 份简历、新建 5 场面试、提取 10 次岗位技能 |
+| `QUOTA_INTERVIEW_RETRY_DAILY`、`QUOTA_INTERVIEW_RETRY_BURST` | 每学生默认每日 20 次、滚动一分钟 10 次面试重试 |
+| `QUOTA_EXPLANATION_DAILY`、`QUOTA_EXPORT_ITEMS_DAILY` | 每教师每日默认 30 次未命中缓存的 AI 解释、30 个批量导出生成名额 |
+| `QUOTA_EXPORT_ACTIVE`、`QUOTA_EXPORT_BURST` | 每教师默认 3 个未完成导出任务、滚动一分钟 10 次创建或重试 |
 
 默认值和约束以 `app/config.py`、`.env.example` 为准；修改 `.env` 后重启服务。
 本机 ffmpeg/ffprobe 已放在忽略目录 `data/tools/ffmpeg/`，不会随 Git 到新机器。
@@ -168,12 +177,14 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.migrate_p3
 .\.venv\Scripts\python.exe -m scripts.migrate_p4
+.\.venv\Scripts\python.exe -m scripts.migrate_p5
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 - P3 添加面试快照 `context_json` 和回答音频路径 `answer_audio_path`。
 - P4 添加电话、邮箱、许可、`contact_revision`；既有学生默认未授权。
-- 脚本使用 SQLite backup，备份分别为数据库旁 `app.db.p3-backup-时间戳` 和 `app.db.p4-backup-时间戳`。
+- P5 增加导出消费者租约、编号分配、清理时间及导出／配额查询索引。
+- 脚本使用 SQLite backup，文件放在数据库旁，以 `app.db.p3-backup-时间戳`、`app.db.p4-backup-时间戳` 或 `app.db.p5-backup-时间戳` 命名。
 - 只添加缺失列，重复运行无结构变化时不新建备份；缺失整表由启动 `create_all` 创建。
 - 如需指定文件，脚本支持 `--database <SQLite文件路径>`；须确认与服务使用同一文件。
 - 启动检查发现旧结构会拒绝运行并给出迁移提示，不要删除旧库绕过检查。
@@ -182,9 +193,13 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 
 打开 <http://127.0.0.1:8000>，检查 `/healthz`，再使用页面注册登录。
 同数据库只运行一个应用实例、一个 Uvicorn worker；实例内部面试与导出各一个消费者。
+
+面试到期后从学生列表隐藏，音频和报告链接同时失效。学生也可从自己的面试列表确认删除，正在处理的记录须等当前处理结束。面试消费者运行时分批清理资料、问答和音频，遇到文件占用会重试。消费者停用时仍拒绝访问过期资料，文件会在消费者恢复运行后清理。超过 24 小时且无任务引用的生成文件会清理。使用记录只保留正常操作审计。监控日志中的 `interview_media_low_disk` 和 `interview_media_delete_deferred`。
 不能用多 worker 或多个进程共享同一库消费任务；常规联调采用上述不带 `--reload` 命令。
 优雅关闭会等待当前有界请求和重试结束；旧进程完全退出后才能启动新进程。
 崩溃恢复可能重调外部 AI，不保证供应商计费恰好一次。
+
+导出消费者每 5 秒续约，租约有效 30 秒。留意日志中的 `resume_export_heartbeat_failed`、`resume_export_lease_lost` 和 `resume_export_iteration_failed`，并通过任务状态页确认队列是否推进。导出文件有效期为 24 小时，过期或作废时清除快照姓名及文件名。到期 30 天后分批清理任务记录，磁盘删除失败的条目会保留不含姓名的文件引用供后续重试。每日配额在北京时间 00:00 重置，解释缓存有效 1 小时，重启后重新建立。
 
 ## 6. 教师注册与手工走查
 
@@ -228,12 +243,12 @@ WPS、iOS Safari、Android 实机、真实语音延迟/音色/识别和公网并
 
 先做真实联调：在本机配置密钥并重启，验证岗位拆解 → 事实摘选简历 → 真实语音五题报告 → 教师解释与 ZIP。
 记录模型/语音质量、超时重试、响应时延和费用；不要在证据中包含密钥或无关个人信息。
-每题限制 90 秒、20MB；转为 16kHz 单声道 WAV 后识别，失败应重试，不能伪造转写。
+每题限制 90 秒、20 MiB。应用在解析前限制请求体，普通请求最多 1 MiB，面试回答上传最多 21 MiB（含 multipart 封装）。HTTPS 反向代理也应允许这一上传体积。录音转为 16kHz 单声道 WAV 后识别，失败应重试，不能伪造转写。
 TTS 失败可浏览器朗读；公网 HTTP 无法直接录音，上传可用；录音需 localhost/HTTPS。
 
 之后规划 P5：阿里云 Linux 单实例部署、HTTPS、进程托管、健康检查、容量监控、数据库及私有文件备份恢复演练。
-当前 Cookie 为 SameSite=Lax、`https_only=False`，没有独立 CSRF token；公网部署需完成安全检查、限流与 HTTPS Cookie 配置。
-私有音频长期保存尚无完整自动清理策略，部署前明确留存期限与容量预算。
+会话 Cookie 使用 SameSite=Lax，公网 HTTPS 部署时启用 `SESSION_COOKIE_SECURE=true`。独立 CSRF token 与其他公网限流仍待部署验收。
+部署前按使用量核对面试资料留存期限与磁盘容量告警阈值。
 招募至少 10 位真人完成约定流程，保存经同意的使用记录、截图和反馈，不编造。
 准备精益画布、技术总结、测试报告、宣传视频、答辩 PPT、现场演示与备用方案。
 先确认老师认可语音替换原视频要求，再围绕实际实现准备课程验收材料。

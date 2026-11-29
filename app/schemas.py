@@ -2,6 +2,9 @@ import re
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from app.services.document_text import UNSAFE_TEXT_ERROR, UNSAFE_TEXT_MESSAGE, contains_unsafe_text
 
 IMPORTANCE_MAP = {
     "must": "must",
@@ -85,12 +88,21 @@ class JobSkillExtraction(BaseModel):
 
 # Resume models deliberately forbid unknown fields so AI output and editor input
 # cannot silently add unsupported information.
-ResumeText = Annotated[str, Field(max_length=120)]
-ResumeBullet = Annotated[str, Field(max_length=60)]
+RESUME_TEXT_LIMIT = 120
+RESUME_BULLET_LIMIT = 60
+ResumeText = Annotated[str, Field(max_length=RESUME_TEXT_LIMIT)]
+ResumeBullet = Annotated[str, Field(max_length=RESUME_BULLET_LIMIT)]
 
 
 class ResumeModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def validate_document_text(cls, value: Any) -> Any:
+        if contains_unsafe_text(value):
+            raise PydanticCustomError(UNSAFE_TEXT_ERROR, UNSAFE_TEXT_MESSAGE)
+        return value
 
 
 class ResumeEducation(ResumeModel):

@@ -26,7 +26,9 @@ def render(
     status_code: int = 200,
 ):
     user = None
-    user_id = request.session.get("user_id")
+    session = request.session
+    has_session_data = bool(session)
+    user_id = session.get("user_id")
     if user_id:
         with SessionLocal() as db:
             user = db.get(User, user_id)
@@ -34,10 +36,20 @@ def render(
     ctx = {
         "user": user,
         "role_label": ROLE_LABELS.get(user.role, user.role) if user else "",
-        "flashes": request.session.pop("_flashes", []),
+        "flashes": session.pop("_flashes", []),
     }
     if context:
         ctx.update(context)
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         request, template_name, ctx, status_code=status_code
     )
+    vary_fields = {
+        field.strip().lower()
+        for value in response.headers.getlist("vary")
+        for field in value.split(",")
+    }
+    if "*" not in vary_fields and "cookie" not in vary_fields:
+        response.headers.append("Vary", "Cookie")
+    if has_session_data:
+        response.headers["Cache-Control"] = "no-store"
+    return response

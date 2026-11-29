@@ -1,77 +1,145 @@
 {% extends "base.html" %}
 {% block title %}我的资料{% endblock %}
 {% block content %}
+{% set errors = errors|default({}) %}
+{% macro invalid_class(field) %}{% if field in errors %} is-invalid{% endif %}{% endmacro %}
+{% macro invalid_attrs(field) %}{% if field in errors %} aria-invalid="true" aria-describedby="{{ field }}-error" data-profile-invalid{% endif %}{% endmacro %}
+{% macro feedback(field) %}{% if field in errors %}<div class="invalid-feedback d-block" id="{{ field }}-error">{{ errors[field] }}</div>{% endif %}{% endmacro %}
+{% macro skill_row(skill) %}
+<div class="row g-2 align-items-end mb-3" data-profile-skill-row>
+  <label class="col-md-4">
+    <span class="form-label d-block">技能名称</span>
+    <input class="form-control" type="text" name="skill_name[]" value="{{ skill.name or '' }}" list="profile-skill-suggestions">
+  </label>
+  <label class="col-md-3">
+    <span class="form-label d-block">等级</span>
+    <select class="form-select" name="skill_level[]">
+      {% for value, label in [(1, "1 了解"), (2, "2 入门"), (3, "3 熟练"), (4, "4 熟练应用"), (5, "5 精通")] %}
+      <option value="{{ value }}"{% if (skill.level or 3)|int == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="col-md">
+    <span class="form-label d-block">证据</span>
+    <input class="form-control" type="text" name="skill_evidence[]" value="{{ skill.evidence or '' }}">
+  </label>
+  <div class="col-md-auto">
+    <button class="btn btn-outline-danger" type="button" data-profile-remove-skill>删除</button>
+  </div>
+</div>
+{% endmacro %}
 <h1 class="page-title">我的资料</h1>
-{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+{% if errors %}<div class="alert alert-danger" role="alert">资料未保存，请检查下方标记的字段。已保留填写内容。</div>{% endif %}
+{% if profile_saved %}
+<div class="toast-container position-fixed top-0 end-0 p-3">
+  <div class="toast show" role="status" aria-live="polite" aria-atomic="true" data-profile-saved>
+    <div class="d-flex">
+      <div class="toast-body">资料已保存</div>
+      <button type="button" class="btn-close me-2 m-auto" data-bs-dismiss="toast" aria-label="关闭"></button>
+    </div>
+  </div>
+</div>
+{% endif %}
 <div class="card">
   <div class="card-body">
-    <form method="post" action="/profile">
+    <form method="post" action="/profile" data-profile-form novalidate>
       <input type="hidden" name="contact_revision" value="{{ profile.contact_revision }}">
       <fieldset class="border rounded p-3 mb-4">
         <legend class="h6">联系方式与教师导出授权</legend>
         <div class="row g-3 mb-3">
-          <div class="col-md-6"><label for="phone" class="form-label">电话（可选）</label><input id="phone" name="phone" type="tel" maxlength="40" class="form-control" value="{{ profile.phone or '' }}"></div>
-          <div class="col-md-6"><label for="email" class="form-label">邮箱（可选）</label><input id="email" name="email" type="email" maxlength="120" class="form-control" value="{{ profile.email or '' }}"></div>
+          <div class="col-md-6">
+            <label for="phone" class="form-label">电话（可选）</label>
+            <input id="phone" name="phone" type="tel" maxlength="40" class="form-control{{ invalid_class('phone') }}" value="{{ profile.phone or '' }}"{{ invalid_attrs('phone') }}>
+            {{ feedback('phone') }}
+          </div>
+          <div class="col-md-6">
+            <label for="email" class="form-label">邮箱（可选）</label>
+            <input id="email" name="email" type="text" inputmode="email" autocomplete="email" maxlength="120" class="form-control{{ invalid_class('email') }}" value="{{ profile.email or '' }}"{{ invalid_attrs('email') }}>
+            {{ feedback('email') }}
+          </div>
         </div>
-        <div class="form-check"><input id="share_contacts" name="share_contacts" value="true" type="checkbox" class="form-check-input" {% if profile.share_contacts %}checked{% endif %}><label for="share_contacts" class="form-check-label">允许教师在岗位推荐的批量简历中导出上述电话和邮箱</label></div>
+        <div class="form-check">
+          <input id="share_contacts" name="share_contacts" value="true" type="checkbox" class="form-check-input{{ invalid_class('share_contacts') }}"{% if profile.share_contacts %} checked{% endif %}{{ invalid_attrs('share_contacts') }}>
+          <label for="share_contacts" class="form-check-label">允许教师在岗位推荐的批量简历中导出上述电话和邮箱</label>
+          {{ feedback('share_contacts') }}
+        </div>
         <p class="form-hint mt-2 mb-0">默认未授权。撤回授权或修改联系方式后，含旧联系方式的导出任务失效，已经下载的文件无法撤回。私人简历和面试记录不会向教师开放。请将联系方式填写在专用字段；自由文本中的个人信息不提供自动脱敏。</p>
       </fieldset>
       <div class="mb-4">
         <label class="form-label" for="summary">个人简介</label>
-        <textarea class="form-control" id="summary" name="summary" rows="3" placeholder="一句话介绍你的方向、优势和目标。">{{ profile.summary }}</textarea>
+        <textarea class="form-control{{ invalid_class('summary') }}" id="summary" name="summary" rows="3" placeholder="一句话介绍你的方向、优势和目标。"{{ invalid_attrs('summary') }}>{{ profile.summary }}</textarea>
+        {{ feedback('summary') }}
       </div>
 
       <div class="row g-3 mb-4">
         <div class="col-md-4">
           <label class="form-label" for="availability_from">可到岗时间</label>
-          <input class="form-control" id="availability_from" name="availability_from" type="date" value="{{ profile.availability_from or '' }}">
+          <input class="form-control{{ invalid_class('availability_from') }}" id="availability_from" name="availability_from" type="{{ 'text' if 'availability_from' in errors else 'date' }}" value="{{ profile.availability_from or '' }}"{{ invalid_attrs('availability_from') }}>
+          {{ feedback('availability_from') }}
         </div>
         <div class="col-md-8">
           <label class="form-label" for="availability_note">时间说明</label>
-          <input class="form-control" id="availability_note" name="availability_note" value="{{ profile.availability_note or '' }}" placeholder="如：每周可实习 4 天，寒暑假全职">
+          <input class="form-control{{ invalid_class('availability_note') }}" id="availability_note" name="availability_note" value="{{ profile.availability_note or '' }}" placeholder="如：每周可实习 4 天，寒暑假全职"{{ invalid_attrs('availability_note') }}>
+          {{ feedback('availability_note') }}
         </div>
         <div class="col-md-6">
           <label class="form-label" for="target_job_id">目标岗位</label>
-          <select class="form-select" id="target_job_id" name="target_job_id">
+          <select class="form-select{{ invalid_class('target_job_id') }}" id="target_job_id" name="target_job_id"{{ invalid_attrs('target_job_id') }}>
             <option value="">暂不选择</option>
+            {% if invalid_target_job_id %}<option value="{{ invalid_target_job_id }}" selected>原选择不可用，请重新选择</option>{% endif %}
             {% for job in jobs %}
             <option value="{{ job.id }}" {% if profile.target_job_id == job.id %}selected{% endif %}>{{ job.title }} - {{ job.company.name }}</option>
             {% endfor %}
           </select>
+          {{ feedback('target_job_id') }}
         </div>
       </div>
 
       <div class="mb-4">
         <label class="form-label" for="education_text">教育经历</label>
-        <textarea class="form-control" id="education_text" name="education_text" rows="3" placeholder="学校 | 专业 | 学历 | 时间">{{ education_text }}</textarea>
+        <textarea class="form-control{{ invalid_class('education_text') }}" id="education_text" name="education_text" rows="3" placeholder="学校 | 专业 | 学历 | 时间"{{ invalid_attrs('education_text') }}>{{ education_text }}</textarea>
+        {{ feedback('education_text') }}
         <div class="form-hint">每行一条，用 | 分隔。示例：某某大学 | 人工智能 | 本科 | 2023-2027</div>
       </div>
 
       <div class="mb-4">
         <label class="form-label" for="projects_text">项目经历</label>
-        <textarea class="form-control" id="projects_text" name="projects_text" rows="6" placeholder="项目名 | 角色 | 时间&#10;描述...">{{ projects_text }}</textarea>
+        <textarea class="form-control{{ invalid_class('projects_text') }}" id="projects_text" name="projects_text" rows="6" placeholder="项目名 | 角色 | 时间&#10;描述..."{{ invalid_attrs('projects_text') }}>{{ projects_text }}</textarea>
+        {{ feedback('projects_text') }}
         <div class="form-hint">每个项目之间空一行；第一行写“项目名 | 角色 | 时间”，后面写描述和技术栈。</div>
       </div>
 
       <div class="mb-4">
         <label class="form-label" for="internships_text">实习经历</label>
-        <textarea class="form-control" id="internships_text" name="internships_text" rows="4" placeholder="公司 | 角色 | 时间&#10;描述...">{{ internships_text }}</textarea>
+        <textarea class="form-control{{ invalid_class('internships_text') }}" id="internships_text" name="internships_text" rows="4" placeholder="公司 | 角色 | 时间&#10;描述..."{{ invalid_attrs('internships_text') }}>{{ internships_text }}</textarea>
+        {{ feedback('internships_text') }}
         <div class="form-hint">格式同项目经历，每个实习之间空一行。</div>
       </div>
 
       <div class="mb-4">
         <label class="form-label" for="awards_text">奖项荣誉</label>
-        <textarea class="form-control" id="awards_text" name="awards_text" rows="3" placeholder="每行一个奖项">{{ awards_text }}</textarea>
+        <textarea class="form-control{{ invalid_class('awards_text') }}" id="awards_text" name="awards_text" rows="3" placeholder="每行一个奖项"{{ invalid_attrs('awards_text') }}>{{ awards_text }}</textarea>
+        {{ feedback('awards_text') }}
       </div>
 
-      <div class="mb-4">
-        <label class="form-label" for="skills_text">技能自评</label>
-        <textarea class="form-control" id="skills_text" name="skills_text" rows="6" placeholder="Python | 5 | 课程项目&#10;SQL | 3 | 课程设计">{{ skills_text }}</textarea>
-        <div class="form-hint">每行一项：技能名 | 等级(1-5) | 证据。等级 1=了解，3=熟练，5=精通。</div>
-      </div>
+      <fieldset class="mb-4" id="skills" tabindex="-1"{{ invalid_attrs('skills') }}>
+        <legend class="h6">技能自评</legend>
+        <input type="hidden" name="skills_form" value="1">
+        {{ feedback('skills') }}
+        {% set blank = {"name": "", "level": 3, "evidence": ""} %}
+        <div data-profile-skill-rows data-max-rows="{{ max_skill_rows }}">
+          {% for skill in skill_rows or [blank] %}{{ skill_row(skill) }}{% endfor %}
+        </div>
+        <template data-profile-skill-template>{{ skill_row(blank) }}</template>
+        <datalist id="profile-skill-suggestions">
+          {% for name in skill_suggestions %}<option value="{{ name }}"></option>{% endfor %}
+        </datalist>
+        <button class="btn btn-outline-primary" type="button" data-profile-add-skill>+ 添加技能</button>
+      </fieldset>
 
-      <button class="btn btn-primary" type="submit">保存资料</button>
+      <button class="btn btn-primary" type="submit" data-profile-submit>保存资料</button>
     </form>
   </div>
 </div>
+<script src="/static/js/profile.js" defer></script>
 {% endblock %}

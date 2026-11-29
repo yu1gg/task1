@@ -10,6 +10,7 @@ from app.auth import hash_password, verify_password
 from app.config import settings
 from app.db import get_db
 from app.models import StudentProfile, User
+from app.services.document_text import UNSAFE_TEXT_MESSAGE, contains_unsafe_text
 from app.services.usage import log_event
 from app.templating import flash, render
 
@@ -35,6 +36,9 @@ def register(
     grade: str = Form(""),
     db: Session = Depends(get_db),
 ):
+    if contains_unsafe_text([username, real_name, major, grade]):
+        flash(request, "注册资料" + UNSAFE_TEXT_MESSAGE, "danger")
+        return render(request, "auth/register.html", status_code=422)
     username = username.strip()
     real_name = real_name.strip()
     username = username[:32]
@@ -64,12 +68,13 @@ def register(
         return RedirectResponse("/register", status_code=303)
 
     if role == "teacher":
-        if not settings.teacher_invite_code:
+        invite_code = settings.teacher_invite_code
+        if invite_code.strip() in {"", "change-me-to-a-strong-code"}:
             flash(request, "教师注册未开启，请联系管理员", "danger")
             return RedirectResponse("/register", status_code=303)
         if not hmac.compare_digest(
             teacher_code.strip().encode("utf-8"),
-            settings.teacher_invite_code.encode("utf-8"),
+            invite_code.encode("utf-8"),
         ):
             flash(request, "教师邀请码错误", "danger")
             return RedirectResponse("/register", status_code=303)

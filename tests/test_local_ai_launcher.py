@@ -53,6 +53,55 @@ def test_website_identity_and_models_must_match():
     assert not website.matches(dict(compatible, llm_structured_output=False))
 
 
+def test_launcher_uses_configured_or_fresh_health_token():
+    from scripts.start_local_ai import child_environment
+
+    first = child_environment(local_values(), {})["LOCAL_AI_HEALTH_TOKEN"]
+    second = child_environment(local_values(), {})["LOCAL_AI_HEALTH_TOKEN"]
+    assert len(first) >= 32
+    assert first != second
+    configured = child_environment(dict(local_values(), LOCAL_AI_HEALTH_TOKEN="fixture"), {})
+    assert configured["LOCAL_AI_HEALTH_TOKEN"] == "fixture"
+
+
+def test_website_probe_sends_token_to_website_only():
+    import httpx
+    from scripts.start_local_ai import child_environment, configured_services
+
+    env = child_environment(dict(local_values(), LOCAL_AI_HEALTH_TOKEN="fixture"), {})
+    requests = []
+
+    def handle(request):
+        requests.append((request.url.port, request.headers.get("X-Local-AI-Health-Token")))
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        for service in configured_services(env, "ollama.exe"):
+            service.ready(client)
+
+    assert requests == [(11434, None), (8766, None), (8000, "fixture")]
+
+
+def test_only_website_process_receives_health_token(monkeypatch):
+    from unittest.mock import MagicMock
+    from scripts import start_local_ai
+
+    env = start_local_ai.child_environment(local_values(), {})
+    unused_port = MagicMock()
+    unused_port.__enter__.return_value.connect_ex.return_value = 1
+    monkeypatch.setattr(start_local_ai.socket, "socket", lambda: unused_port)
+    launch = MagicMock()
+    monkeypatch.setattr(start_local_ai.subprocess, "Popen", launch)
+    for service in start_local_ai.configured_services(env, "ollama.exe"):
+        monkeypatch.setattr(service, "ready", lambda client: True)
+        service.launch(None, env)
+
+    ollama_env, speech_env, website_env = [call.kwargs["env"] for call in launch.call_args_list]
+    assert "LOCAL_AI_HEALTH_TOKEN" not in ollama_env
+    assert "LOCAL_AI_HEALTH_TOKEN" not in speech_env
+    assert website_env["LOCAL_AI_HEALTH_TOKEN"] == env["LOCAL_AI_HEALTH_TOKEN"]
+
+
 def test_monitor_recovers_only_owned_processes_and_stops_after_limit(monkeypatch):
     from types import SimpleNamespace
     from scripts.start_local_ai import HEALTH_FAILURE_LIMIT, RESTART_LIMIT, Service
@@ -124,3 +173,13 @@ def test_launcher_monitors_when_all_services_are_adopted(monkeypatch):
     start_local_ai.start_services()
 
     assert monitors == ["poll"]
+
+
+def test_launcher_rejects_unusable_header_token_without_disclosing_it():
+    import pytest
+    from scripts.start_local_ai import child_environment
+
+    token = "私人 token"
+    with pytest.raises(ValueError, match="LOCAL_AI_HEALTH_TOKEN") as error:
+        child_environment(dict(local_values(), LOCAL_AI_HEALTH_TOKEN=token), {})
+    assert token not in str(error.value)

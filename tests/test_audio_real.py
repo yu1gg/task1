@@ -12,7 +12,9 @@ pytestmark = pytest.mark.skipif(not check_tools(), reason="ffmpeg/ffprobe not in
 
 @pytest.mark.parametrize("suffix,codec", [("wav", "pcm_s16le"), ("mp3", "libmp3lame"), ("webm", "libopus"), ("m4a", "aac")])
 def test_real_audio_and_misleading_extension(tmp_path, suffix, codec):
-    original = tmp_path / ("fixture." + suffix)
+    media_dir = tmp_path / "语音资料"
+    media_dir.mkdir()
+    original = media_dir / ("fixture." + suffix)
     subprocess.run([settings.ffmpeg_path, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
                     "-c:a", codec, str(original)], check=True, capture_output=True, timeout=20)
     renamed = original.with_suffix(".wrong")

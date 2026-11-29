@@ -12,8 +12,11 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "AI 职业发展平台"
+    app_env: str = "local"
     database_url: str = "sqlite:///./data/app.db"
-    session_secret: str = "dev-only-change-me"
+    session_secret: str | None = Field(default=None, repr=False)
+    local_ai_health_token: str | None = Field(default=None, repr=False)
+    session_cookie_secure: bool = False
     teacher_invite_code: str = ""
     data_dir: Path = Path("data")
     deepseek_api_key: str = ""
@@ -33,7 +36,18 @@ class Settings(BaseSettings):
     ffprobe_path: str = "ffprobe"
     interview_question_count: int = Field(default=5, ge=5, le=8)
     interview_worker_enabled: bool = True
+    interview_retention_days: int = Field(default=30, ge=1, le=3650)
+    interview_media_min_free_mib: int = Field(default=512, ge=1)
     resume_export_worker_enabled: bool = True
+    quota_resume_daily: int = Field(default=10, ge=1)
+    quota_interview_daily: int = Field(default=5, ge=1)
+    quota_explanation_daily: int = Field(default=30, ge=1)
+    quota_export_items_daily: int = Field(default=30, ge=1)
+    quota_job_skills_daily: int = Field(default=10, ge=1)
+    quota_export_active: int = Field(default=3, ge=1)
+    quota_export_burst: int = Field(default=10, ge=1)
+    quota_interview_retry_burst: int = Field(default=10, ge=1)
+    quota_interview_retry_daily: int = Field(default=20, ge=1)
 
 
 settings = Settings()

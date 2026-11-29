@@ -1,8 +1,9 @@
 """Start and supervise this project's free local AI services on Windows."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
+from secrets import token_urlsafe
 import shutil
 import signal
 import socket
@@ -18,13 +19,17 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 TEXT_URL = "http://127.0.0.1:11434/v1"
 SPEECH_URL = "http://127.0.0.1:8766/v1"
+HEALTH_TOKEN_ENV = "LOCAL_AI_HEALTH_TOKEN"
+HEALTH_TOKEN_HEADER = "X-Local-AI-Health-Token"
 LOCAL_SETTINGS = {
     "DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY", "LLM_MODEL", "LLM_STRUCTURED_OUTPUT",
     "LLM_TIMEOUT_SECONDS", "LLM_MAX_RETRIES", "SPEECH_BASE_URL", "SILICONFLOW_API_KEY",
     "ASR_MODEL", "TTS_MODEL", "TTS_VOICE", "SPEECH_TIMEOUT_SECONDS", "SPEECH_MAX_RETRIES",
     "INTERVIEW_WORKER_ENABLED", "RESUME_EXPORT_WORKER_ENABLED", "NO_PROXY",
 }
-BLOCKED_INHERITED = LOCAL_SETTINGS | {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "OLLAMA_HOST", "OLLAMA_NO_CLOUD"}
+BLOCKED_INHERITED = LOCAL_SETTINGS | {
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "OLLAMA_HOST", "OLLAMA_NO_CLOUD", HEALTH_TOKEN_ENV,
+}
 START_TIMEOUT = 90
 WEBSITE_DRAIN_TIMEOUT = 360
 DEPENDENCY_STOP_TIMEOUT = 15
@@ -44,6 +49,14 @@ def child_environment(local, inherited):
 
     environment = {key: value for key, value in inherited.items() if key.upper() not in BLOCKED_INHERITED}
     environment.update({key: local[key] for key in LOCAL_SETTINGS if local.get(key) is not None})
+    configured_token = next(
+        (value for key, value in inherited.items() if key.upper() == HEALTH_TOKEN_ENV),
+        local.get(HEALTH_TOKEN_ENV),
+    )
+    health_token = (configured_token or "").strip()
+    if any(not "!" <= character <= "~" for character in health_token):
+        raise ValueError(f"{HEALTH_TOKEN_ENV} must contain only visible ASCII characters")
+    environment[HEALTH_TOKEN_ENV] = health_token or token_urlsafe(32)
     configured_bypass = environment.get("NO_PROXY") or next(
         (value for key, value in inherited.items() if key.upper() == "NO_PROXY"), ""
     )
@@ -67,10 +80,12 @@ class Service:
     process: subprocess.Popen | None = None
     failures: int = 0
     restarts: int = 0
+    health_token: str | None = field(default=None, repr=False)
 
     def ready(self, client):
         try:
-            response = client.get(f"http://127.0.0.1:{self.port}{self.health_path}")
+            headers = {HEALTH_TOKEN_HEADER: self.health_token} if self.health_token else None
+            response = client.get(f"http://127.0.0.1:{self.port}{self.health_path}", headers=headers)
             return response.is_success and self.matches(response.json())
         except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
             return False
@@ -81,8 +96,11 @@ class Service:
             connection.settimeout(1)
             if connection.connect_ex(("127.0.0.1", self.port)) == 0:
                 raise RuntimeError(f"{self.name}: port {self.port} is already occupied by an incompatible process")
+        process_environment = {key: value for key, value in environment.items() if key != HEALTH_TOKEN_ENV}
+        if self.health_token:
+            process_environment[HEALTH_TOKEN_ENV] = self.health_token
         self.process = subprocess.Popen(
-            self.command, cwd=ROOT, env=environment,
+            self.command, cwd=ROOT, env=process_environment,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
             start_new_session=os.name != "nt",
         )
@@ -153,7 +171,8 @@ def configured_services(environment, ollama):
             "status": "ok", "service": "task1-local-speech",
         }, [*python, "--serve", "speech"]),
         Service("Website", 8000, "/healthz/local-ai", lambda data: data == expected_website,
-                [*python, "--serve", "website"], drain_timeout=WEBSITE_DRAIN_TIMEOUT),
+                [*python, "--serve", "website"], drain_timeout=WEBSITE_DRAIN_TIMEOUT,
+                health_token=environment[HEALTH_TOKEN_ENV]),
     ]
 
 

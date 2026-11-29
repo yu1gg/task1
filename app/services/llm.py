@@ -116,7 +116,7 @@ class LLMClient:
                 if attempt < self.max_retries:
                     time.sleep(1.5 * (attempt + 1))
 
-        raise LLMError(f"LLM 调用失败：{last_error}")
+        raise LLMError(f"LLM 调用失败：{last_error}") from last_error
 
 
 def chat_json_for(

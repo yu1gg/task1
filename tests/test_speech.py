@@ -12,6 +12,8 @@ def client(handler, **kwargs):
 def test_protocol(tmp_path):
     source = tmp_path / 'audio.wav'
     source.write_bytes(b'RIFF')
+    # Two MPEG-1 Layer III silence frames following an empty ID3v2 tag.
+    mp3 = b'ID3\x04\x00\x00\x00\x00\x00\x00' + (b'\xff\xfb\x90\x00' + bytes(413)) * 2
     def handler(request):
         assert request.headers['authorization'] == 'Bearer secret'
         if request.url.path.endswith('transcriptions'):
@@ -19,10 +21,10 @@ def test_protocol(tmp_path):
             assert b'name="file"' in request.content
             return httpx.Response(200, json={'text': ' hello '})
         assert json.loads(request.content)['response_format'] == 'mp3'
-        return httpx.Response(200, content=b'ID3audio', headers={'content-type':'audio/mpeg'})
+        return httpx.Response(200, content=mp3, headers={'content-type':'audio/mpeg'})
     adapter = client(handler)
     assert adapter.transcribe(source) == 'hello'
-    assert adapter.synthesize('hello') == b'ID3audio'
+    assert adapter.synthesize('hello') == mp3
 
 
 @pytest.mark.parametrize('status,expected', [(429,3),(503,3),(401,1)])
@@ -66,3 +68,9 @@ def test_missing_key():
 def test_invalid_transcript(tmp_path,value):
     source=tmp_path/'x.wav';source.write_bytes(b'a')
     with pytest.raises(SpeechError): client(lambda _:httpx.Response(200,json={'text':value})).transcribe(source)
+
+@pytest.mark.parametrize('payload', [b'ID3only', b'\xff\xff' + bytes(1024), b'\xff\xfb\x90\x00' + bytes(32)],
+                         ids=['fake-id3', 'false-sync', 'truncated-frame'])
+def test_invalid_mp3_prefix_is_rejected(payload):
+    with pytest.raises(SpeechError):
+        client(lambda _: httpx.Response(200, content=payload)).synthesize('hello')

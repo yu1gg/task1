@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.models import ResumeExportTask, ResumeExportItem, StudentProfile, User
-from tests.helpers import make_student, make_teacher
+from app.models import ResumeExportTask, ResumeExportItem, StudentProfile, UsageEvent, User
+from tests.helpers import login, make_student, make_teacher
 from tests.test_jobs import create_job
 
 
@@ -14,6 +14,12 @@ def setup_export(client):
     job_id = int(create_job(client).headers['location'].split('/')[-1])
     with SessionLocal() as db:
         student_id = db.scalar(select(User.id).where(User.role == 'student'))
+        profile = db.get(StudentProfile, student_id)
+        if profile is None:
+            profile = StudentProfile(user_id=student_id)
+            db.add(profile)
+        profile.summary = '有真实项目经验'
+        db.commit()
     return job_id, student_id
 
 
@@ -27,6 +33,9 @@ def test_create_idempotent_snapshot_and_status(client):
     job, student = setup_export(client)
     result = create_export(client, job, student)
     assert result.status_code == 303
+    with SessionLocal() as db:
+        db.get(StudentProfile, student).summary = '  '
+        db.commit()
     assert create_export(client, job, student).headers['location'] == result.headers['location']
     status = client.get(result.headers['location'] + '/status').json()
     assert status['total'] == 1
@@ -37,6 +46,133 @@ def test_create_idempotent_snapshot_and_status(client):
         assert len(db.scalars(select(ResumeExportTask)).all()) == 1
         item = db.scalar(select(ResumeExportItem))
         assert item.snapshot_json['contact']['allowed'] is False
+        assert item.snapshot_json['profile']['summary'] == '有真实项目经验'
+
+
+def test_batch_rejects_empty_missing_and_invalid_sources_atomically(client):
+    job, student = setup_export(client)
+    make_student(client, username='empty', real_name='空白学生')
+    make_student(client, username='missing', real_name='未建档学生')
+    make_student(client, username='invalid', real_name='待修改学生')
+    login(client, username='teacher1')
+    with SessionLocal() as db:
+        students = {user.username: user.id for user in db.scalars(select(User).where(User.role == 'student'))}
+        for username, summary in [('empty', '  '), ('invalid', '甲' * 121)]:
+            profile = db.get(StudentProfile, students[username])
+            if profile is None:
+                profile = StudentProfile(user_id=students[username])
+                db.add(profile)
+            profile.summary = summary
+        profile = db.get(StudentProfile, students['missing'])
+        if profile is not None:
+            db.delete(profile)
+        db.commit()
+    response = client.post(f'/teacher/jobs/{job}/resume-exports', data={
+        'student_ids': [student, students['empty'], students['missing'], students['invalid']],
+        'request_key': 'b' * 32,
+    }, follow_redirects=False)
+    assert response.status_code == 422
+    detail = response.json()['detail']
+    assert all(name in detail for name in ('空白学生', '未建档学生', '待修改学生'))
+    assert '完善' in detail and '精简' in detail
+    with SessionLocal() as db:
+        assert db.scalar(select(ResumeExportTask)) is None
+        assert db.scalar(select(ResumeExportItem)) is None
+        assert db.scalar(select(UsageEvent).where(UsageEvent.event_type == 'resume_export_create')) is None
+
+
+def test_legacy_empty_snapshot_cannot_be_retried(client):
+    job, student = setup_export(client)
+    url = create_export(client, job, student).headers['location']
+    with SessionLocal() as db:
+        db.scalar(select(ResumeExportTask)).status = 'failed'
+        item = db.scalar(select(ResumeExportItem))
+        item.status = 'failed'
+        item.error_message = '简历生成失败，请重试。'
+        item.snapshot_json = dict(item.snapshot_json, profile=dict(item.snapshot_json['profile'], summary='  '))
+        db.commit()
+    result = client.get(url + '/status').json()
+    assert result['completed'] == 1
+    assert result['can_retry'] is False
+    assert '重新创建' in result['items'][0]['error']
+    response = client.post(url + '/retry')
+    assert response.status_code == 409
+    assert '重新创建' in response.json()['detail']
+
+
+def test_batch_rejects_invalid_consented_contact(client):
+    job, student = setup_export(client)
+    with SessionLocal() as db:
+        profile = db.get(StudentProfile, student)
+        profile.share_contacts = True
+        profile.phone = 'private\x0bvalue'
+        db.commit()
+    response = create_export(client, job, student)
+    assert response.status_code == 422
+    assert '联系方式' in response.json()['detail']
+    assert 'private' not in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(ResumeExportTask)) is None
+
+
+def test_retry_keeps_permanent_failure_and_requeues_transient_failure(client):
+    job, student = setup_export(client)
+    url = create_export(client, job, student).headers['location']
+    with SessionLocal() as db:
+        task = db.scalar(select(ResumeExportTask))
+        task.status = 'failed'
+        item = db.scalar(select(ResumeExportItem))
+        item.status = 'failed'
+        other = User(username='other', real_name='其他学生', password_hash='unused')
+        db.add(other)
+        db.flush()
+        db.add(ResumeExportItem(
+            task_id=task.id, student_id=other.id, status='source_failed',
+            snapshot_json=item.snapshot_json, error_message='资料为空，请重新创建任务。',
+        ))
+        db.commit()
+    assert client.get(url + '/status').json()['can_retry'] is True
+    assert client.post(url + '/retry').status_code == 202
+    with SessionLocal() as db:
+        items = db.scalars(select(ResumeExportItem).order_by(ResumeExportItem.student_id)).all()
+        assert [item.status for item in items] == ['pending', 'source_failed']
+        assert '重新创建' in items[1].error_message
+
+
+def test_retry_can_repackage_completed_items(client):
+    job, student = setup_export(client)
+    url = create_export(client, job, student).headers['location']
+    with SessionLocal() as db:
+        task = db.scalar(select(ResumeExportTask))
+        task.status = 'failed'
+        task.error_message = '压缩包生成失败，请重试。'
+        db.scalar(select(ResumeExportItem)).status = 'completed'
+        db.commit()
+    assert client.get(url + '/status').json()['can_retry'] is True
+    assert client.post(url + '/retry').status_code == 202
+    with SessionLocal() as db:
+        assert db.scalar(select(ResumeExportItem)).status == 'completed'
+
+
+def test_missing_completed_document_cannot_be_retried(client, tmp_path, monkeypatch):
+    from app.services.resume_export_worker import ResumeExportWorker
+
+    monkeypatch.setattr('app.config.settings.data_dir', tmp_path)
+    job, student = setup_export(client)
+    url = create_export(client, job, student).headers['location']
+    with SessionLocal() as db:
+        item = db.scalar(select(ResumeExportItem))
+        item.status = 'completed'
+        item.file_path = 'missing.docx'
+        item.filename = 'resume.docx'
+        db.commit()
+    assert ResumeExportWorker(llm=object()).run_once()
+    status = client.get(url + '/status').json()
+    assert status['status'] == 'failed' and status['can_retry'] is False
+    assert '重新创建' in status['error']
+    response = client.post(url + '/retry')
+    assert response.status_code == 409
+    assert response.json()['detail'] == status['error']
 
 
 def test_validation_and_key_reuse(client):

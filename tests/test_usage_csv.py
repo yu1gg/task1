@@ -63,3 +63,23 @@ def test_streaming_csv_keeps_anonymous_records_and_audits(client):
     assert '上一页' in result.text and '下一页' not in result.text
     response = client.get('/teacher/usage/export.csv?start_date=2026-11-01&end_date=2026-11-01&event_type=pagination')
     assert len(list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))) == 52
+
+
+def test_admission_records_are_hidden_even_when_explicitly_filtered(client):
+    from app.db import SessionLocal
+    from app.models import UsageEvent
+    from tests.helpers import make_teacher
+
+    make_teacher(client)
+    with SessionLocal() as db:
+        db.add_all([
+            UsageEvent(event_type="quota_resume", created_at=datetime(2026, 11, 1)),
+            UsageEvent(event_type="quotaVisible", created_at=datetime(2026, 11, 1)),
+        ])
+        db.commit()
+    dates = {"start_date": "2026-11-01", "end_date": "2026-11-01"}
+    response = client.get("/teacher/usage/export.csv", params=dates)
+    assert "quota_resume" not in response.text
+    assert "quotaVisible" in response.text
+    response = client.get("/teacher/usage/export.csv", params={**dates, "event_type": "quota_resume"})
+    assert len(response.text.splitlines()) == 1

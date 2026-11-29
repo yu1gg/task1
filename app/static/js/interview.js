@@ -9,7 +9,7 @@
   let recordingEpoch = 0, playbackEpoch = 0, refreshSerial = 0, errorKind = '', recordDeadline;
   const maxBytes = 20 * 1024 * 1024;
   const canRecord = window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof window.MediaRecorder === 'function';
-  const editable = t => t && ['waiting', 'ready', 'awaiting_answer', 'failed'].includes(t.status);
+  const editable = t => Boolean(t?.can_upload);
   function error(message = '', kind = 'ui') { errorKind = message ? kind : ''; el('room-error').textContent = message; el('room-error').hidden = !message; }
   function invalidateRecording() {
     recordingEpoch++;
@@ -116,38 +116,40 @@
     }
   }
   function render(data) {
-    state = data;
     const turns = data.turns || []; const next = turns[turns.length - 1];
+    const progressChanged = state && (state.status !== data.status || turn?.id !== next?.id || turn?.status !== next?.status);
+    if (errorKind === 'quota' && progressChanged) error();
+    const preserveError = errorKind === 'quota' || errorKind === 'permission';
+    state = data;
     const changed = !turn || !next || turn.id !== next.id;
     const locked = !editable(next) || data.status !== 'in_progress';
     if (changed || locked) {
       invalidateRecording(); stopPlayback(); discard();
       if (changed) questionAudio = null;
-      if (errorKind !== 'permission') error();
+      if (!preserveError) error();
     } else if (errorKind === 'server' && !data.error && !(next && next.error)) error();
     turn = next;
-    const labels = { preparing: '正在准备面试题…', preparing_busy: '正在准备面试题…', in_progress: '请听题或阅读题目后作答', completed: '面试已完成，可以查看报告', report_pending: '正在生成面试报告…', report_busy: '正在生成面试报告…', generating_report: '正在生成面试报告…', reporting: '正在生成面试报告…', failed: '处理失败，请重试', report_failed: '报告生成失败，请重试', preparation_failed: '题目准备失败，请重试', prepare_failed: '题目准备失败，请重试' };
+    const labels = { preparing: '正在准备面试题…', preparing_busy: '正在准备面试题…', in_progress: '请听题或阅读题目后作答', completed: '面试已完成，可以查看报告', report_pending: '正在生成面试报告…', report_busy: '正在生成面试报告…', generating_report: '正在生成面试报告…', reporting: '正在生成面试报告…', failed: '处理失败', report_failed: '报告生成失败', setup_failed: '题目准备失败', preparation_failed: '题目准备失败', prepare_failed: '题目准备失败' };
     el('room-status').textContent = labels[data.status] || `面试状态：${data.status}`;
-    if (data.status === 'setup_failed') el('room-status').textContent = '题目准备失败，请重试';
     el('question-panel').hidden = !turn;
-    el('retry-session').hidden = !data.error && !String(data.status).includes('failed');
+    el('retry-session').hidden = !data.can_retry;
     el('report-link').hidden = !data.report_url;
     if (data.report_url) el('report-link').href = `${base}/report`;
     if (turn) {
       el('question-heading').textContent = `第 ${turn.seq} / ${data.question_count} 题`;
       el('question-text').textContent = turn.question;
       el('answer-controls').hidden = !editable(turn) || data.status !== 'in_progress';
-      el('retry-turn').hidden = !turn.error && !String(turn.status).includes('failed');
+      el('retry-turn').hidden = !turn.can_retry;
       if (!editable(turn) && !turn.error && data.status === 'in_progress') el('room-status').textContent = '正在识别与评估回答，请稍候…';
     }
-    if ((data.error || (turn && turn.error)) && errorKind !== 'permission') error(data.error || turn.error, 'server');
+    if ((data.error || (turn && turn.error)) && !preserveError) error(data.error || turn.error, 'server');
     history(turns); lock();
   }
   async function refresh() {
     clearTimeout(timer);
     const serial = ++refreshSerial;
     try { const r = await fetchTimed(`${base}/status`, { headers: { Accept: 'application/json' } }); if (!r.ok) throw new Error(`读取进度失败（${r.status}）`); const data = await r.json(); if (serial === refreshSerial) render(data); }
-    catch (e) { if (serial === refreshSerial && errorKind !== 'permission') error(e.name === 'AbortError' ? '读取进度超时，将自动重试。' : `${e.message}，将自动重试。`); }
+    catch (e) { if (serial === refreshSerial && !['permission', 'quota'].includes(errorKind)) error(e.name === 'AbortError' ? '读取进度超时，将自动重试。' : `${e.message}，将自动重试。`); }
     finally { if (serial === refreshSerial && (!state || state.status !== 'completed')) timer = setTimeout(refresh, 2000); }
   }
   async function post(path, body) {
@@ -155,7 +157,12 @@
     pending = true; lock(); error();
     try {
       const response = await fetchTimed(path, { method: 'POST', body, headers: { Accept: 'application/json' } });
-      if (!response.ok) { let message = `提交失败（${response.status}）`; try { const data = await response.json(); if (typeof data.detail === 'string') message = data.detail; } catch (_) {} throw new Error(message); }
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const message = typeof data?.detail === 'string' ? data.detail : `提交失败（${response.status}）`;
+        if (response.status === 429) { error(message, 'quota'); return; }
+        throw new Error(message);
+      }
       discard(); await refresh();
     } catch (e) {
       if (e.name === 'AbortError') { await refresh(); if (editable(turn)) error('请求超时，已刷新进度；所选音频已保留，请确认状态后重试。'); }

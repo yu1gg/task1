@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -121,6 +121,13 @@ class Resume(Base):
     )
 
 
+class InterviewSequence(Base):
+    __tablename__ = "interview_sequence"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    last_id: Mapped[int] = mapped_column(Integer)
+
+
 class Interview(Base):
     __tablename__ = "interviews"
 
@@ -180,6 +187,23 @@ class UsageEvent(Base):
     )
 
 
+# The unary plus keeps SQLite from choosing the legacy status index and sorting
+# every matching row before returning a LIMITed batch.
+EXPORT_ACTIVE = "+status IN ('queued', 'processing')"
+EXPORT_TERMINAL = "+status IN ('expired', 'invalidated')"
+EXPORT_NOT_TERMINAL = "status NOT IN ('expired', 'invalidated')"
+EXPORT_RESULT = "+status IN ('completed', 'partial', 'failed')"
+
+
+class ResumeExportLease(Base):
+    __tablename__ = "resume_export_lease"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner: Mapped[str | None] = mapped_column(String(32))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_task_id: Mapped[int] = mapped_column(default=0)
+
+
 class ResumeExportTask(Base):
     __tablename__ = "resume_export_tasks"
     __table_args__ = (UniqueConstraint("teacher_id", "request_key"),)
@@ -194,6 +218,7 @@ class ResumeExportTask(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+    cleanup_after: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class ResumeExportItem(Base):
@@ -211,3 +236,12 @@ class ResumeExportItem(Base):
 
 
 Index("ix_job_skills_job_sort", JobSkill.job_id, JobSkill.sort_order)
+EXPORT_QUEUE_INDEXES = (
+    Index("ix_export_active", ResumeExportTask.id, sqlite_where=text(EXPORT_ACTIVE)),
+    Index("ix_export_expiry", ResumeExportTask.expires_at, sqlite_where=text(EXPORT_NOT_TERMINAL)),
+    Index("ix_export_result_expiry", ResumeExportTask.expires_at, sqlite_where=text(EXPORT_RESULT)),
+    Index("ix_export_cleanup", ResumeExportTask.cleanup_after, sqlite_where=text(EXPORT_TERMINAL)),
+    Index("ix_export_archive_path", ResumeExportTask.archive_path),
+    Index("ix_export_item_file_path", ResumeExportItem.file_path),
+    Index("ix_usage_event_user_type_created", UsageEvent.user_id, UsageEvent.event_type, UsageEvent.created_at),
+)

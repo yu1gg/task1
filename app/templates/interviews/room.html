@@ -15,7 +15,7 @@
 <div id="answer-controls"><h3 class="h6">语音作答</h3>
 <p id="record-hint" class="small text-muted">点击开始录音后，请允许麦克风权限；也可上传音频。切换到后台会自动停止录音，返回后可试听并提交。</p>
 <div class="d-flex gap-2 flex-wrap mb-3"><button id="start-record" class="btn btn-primary">开始录音</button><button id="stop-record" class="btn btn-danger" disabled>停止录音</button><span id="record-time" role="timer" class="align-self-center"></span></div>
-<label for="answer-file" class="form-label">或上传音频</label><input id="answer-file" type="file" accept="audio/*,.webm,.mp4,.ogg,.wav,.mp3,.m4a" class="form-control mb-3">
+<label for="answer-file" class="form-label">或上传音频</label><input id="answer-file" type="file" accept="{{ audio_upload_extensions | join(',') }}" class="form-control mb-3">
 <div id="preview-panel" hidden><p id="file-label" class="small"></p><audio id="answer-preview" controls preload="metadata" class="w-100 mb-2"></audio><div class="d-flex gap-2 flex-wrap"><button id="discard-answer" class="btn btn-outline-secondary">清除 / 重录</button><button id="submit-answer" class="btn btn-success">提交回答</button></div></div>
 </div><button id="retry-turn" class="btn btn-outline-primary mt-3" hidden>重试语音处理 / 评估</button>
 </div></section>

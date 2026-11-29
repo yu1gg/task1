@@ -1,11 +1,19 @@
+import logging
+from json import JSONDecodeError
+from uuid import uuid4
+
+import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth import get_current_user, require_user
 from app.db import get_db
+from app.http_params import DatabaseId
 from app.models import Company, Job, JobSkill, StudentProfile, User
+from app.services import quota
 from app.services.job_skills import extract_job_skills
 from app.services.matching import compute_match
 from app.services.llm import LLMClient, LLMError, get_llm_client
@@ -13,6 +21,7 @@ from app.services.usage import log_event
 from app.templating import flash, render
 
 router = APIRouter(prefix="/jobs")
+logger = logging.getLogger(__name__)
 
 
 def get_job_or_404(db: Session, job_id: int) -> Job:
@@ -68,7 +77,7 @@ def create_job(
     description: str = Form(""),
     requirements: str = Form(""),
     salary_range: str = Form(""),
-    headcount: str = Form("1"),
+    headcount: int = Form(1, ge=1, le=10000),
     deadline: str = Form(""),
     expected_start_date: str = Form(""),
     user: User = Depends(require_user),
@@ -90,11 +99,6 @@ def create_job(
         flash(request, "企业和岗位名称不能为空", "danger")
         return RedirectResponse("/jobs/new", status_code=303)
 
-    try:
-        headcount_value = max(1, int(headcount))
-    except ValueError:
-        headcount_value = 1
-
     company = db.scalar(select(Company).where(Company.name == company_name))
     if company is None:
         company = Company(
@@ -114,7 +118,7 @@ def create_job(
         requirements=requirements,
         location=location or company.location,
         salary_range=salary_range or None,
-        headcount=headcount_value,
+        headcount=headcount,
         deadline=deadline or None,
         expected_start_date=expected_start_date or None,
         created_by=user.id,
@@ -137,11 +141,15 @@ def create_job(
 
 @router.get("/{job_id}")
 def job_detail(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     user: User | None = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    return detail_page(job_id, request, db, user)
+
+
+def detail_page(job_id, request, db, user, error=None):
     job = get_job_or_404(db, job_id)
     can_edit = bool(user and can_edit_job(user, job))
 
@@ -151,20 +159,26 @@ def job_detail(
         if profile is not None:
             match = compute_match(profile.skills_json or [], job.skills)
 
-    return render(
+    response = render(
         request,
         "jobs/detail.html",
         {
             "job": job,
             "can_edit": can_edit,
             "match": match,
+            "quota_remaining": quota.remaining(db, user.id, quota.JOB_SKILLS) if can_edit else None,
+            "quota_error": error.detail if error else None,
         },
+        status_code=error.status_code if error else 200,
     )
+    if error:
+        response.headers.update(error.headers)
+    return response
 
 
 @router.get("/{job_id}/edit")
 def edit_job_page(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
@@ -176,7 +190,7 @@ def edit_job_page(
 
 @router.post("/{job_id}/edit")
 def update_job(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     company_name: str = Form(...),
     industry: str = Form(""),
@@ -186,7 +200,7 @@ def update_job(
     description: str = Form(""),
     requirements: str = Form(""),
     salary_range: str = Form(""),
-    headcount: str = Form("1"),
+    headcount: int = Form(1, ge=1, le=10000),
     deadline: str = Form(""),
     expected_start_date: str = Form(""),
     user: User = Depends(require_user),
@@ -228,18 +242,13 @@ def update_job(
         elif industry or size or location:
             flash(request, "企业信息由创建者维护，本次仅更新岗位", "warning")
 
-    try:
-        headcount_value = max(1, int(headcount))
-    except ValueError:
-        headcount_value = 1
-
     job.company_id = company.id
     job.title = title
     job.description = description
     job.requirements = requirements
     job.location = location or company.location
     job.salary_range = salary_range or None
-    job.headcount = headcount_value
+    job.headcount = headcount
     job.deadline = deadline or None
     job.expected_start_date = expected_start_date or None
 
@@ -265,7 +274,7 @@ def _form_value(form, key: str, index: int, default: str = "") -> str:
 
 @router.post("/{job_id}/extract-skills")
 def extract_skills(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
@@ -274,10 +283,37 @@ def extract_skills(
     job = get_job_or_404(db, job_id)
     require_editor(user, job)
 
+    provider_configured = bool(getattr(llm, "api_key", True))
+    if provider_configured:
+        try:
+            quota.reserve_provider_call(db, user.id, quota.JOB_SKILLS)
+        except HTTPException as exc:
+            db.rollback()
+            return detail_page(job_id, request, db, user, error=exc)
     try:
         result = extract_job_skills(job, llm)
     except LLMError as exc:
-        flash(request, str(exc), "danger")
+        reference = uuid4().hex
+        cause = exc.__cause__
+        provider_status = None
+        if not provider_configured:
+            category = "missing_configuration"
+        elif isinstance(cause, httpx.HTTPStatusError):
+            category = "provider_http"
+            status_code = cause.response.status_code
+            if type(status_code) is int and 100 <= status_code <= 599:
+                provider_status = status_code
+        elif isinstance(cause, httpx.TransportError):
+            category = "provider_connection"
+        elif isinstance(cause, (JSONDecodeError, ValidationError)):
+            category = "invalid_response"
+        else:
+            category = "llm_error"
+        logger.warning(
+            "Job skill extraction failed reference=%s category=%s provider_status=%s",
+            reference, category, provider_status,
+        )
+        flash(request, f"暂时无法提取技能，请稍后重试。参考编号：{reference}", "danger")
         return RedirectResponse(f"/jobs/{job.id}", status_code=303)
 
     if not result.skills:
@@ -311,7 +347,7 @@ def extract_skills(
 
 @router.get("/{job_id}/skills")
 def edit_skills_page(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
@@ -323,7 +359,7 @@ def edit_skills_page(
 
 @router.post("/{job_id}/skills")
 async def update_skills(
-    job_id: int,
+    job_id: DatabaseId,
     request: Request,
     user: User = Depends(require_user),
     db: Session = Depends(get_db),

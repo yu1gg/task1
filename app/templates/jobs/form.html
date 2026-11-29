@@ -46,7 +46,7 @@
         </div>
         <div class="col-md-3">
           <label class="form-label" for="headcount">招聘人数</label>
-          <input class="form-control" id="headcount" name="headcount" type="number" min="1" value="{{ job.headcount if is_edit else 1 }}">
+          <input class="form-control" id="headcount" name="headcount" type="number" min="1" max="10000" required value="{{ job.headcount if is_edit else 1 }}">
         </div>
         <div class="col-md-3">
           <label class="form-label" for="deadline">截止日期</label>

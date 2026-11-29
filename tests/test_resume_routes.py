@@ -144,3 +144,54 @@ def test_export_failure_keeps_saved_resume(client, monkeypatch):
     assert response.status_code == 503 and "private-document-content" not in response.text
     with SessionLocal() as db:
         assert db.get(Resume, rid).content_json == CONTENT
+
+
+def test_legacy_resume_with_control_character_can_be_repaired(client):
+    rid = owned_resume(client)
+    with SessionLocal() as db:
+        db.get(Resume, rid).content_json = {**CONTENT, "summary": "旧\x0b资料"}
+        db.commit()
+    bad = client.get(f"/resumes/{rid}/export.docx")
+    assert bad.status_code == 422 and "控制字符" in bad.text
+
+    response = client.post(f"/resumes/{rid}/edit", data={
+        "version": 1, "content_json": json.dumps({**CONTENT, "summary": "旧\x0b资料"}),
+    })
+    assert response.status_code == 422 and "控制字符" in response.text
+    draft = client.get(f"/resumes/{rid}/edit")
+    assert "控制字符" in draft.text
+    cleaned = editor_content(draft)
+    assert cleaned["summary"] == "旧资料"
+    fixed = client.post(f"/resumes/{rid}/edit", data={
+        "version": 1, "content_json": json.dumps(cleaned),
+    }, follow_redirects=False)
+    assert fixed.status_code == 303
+    assert client.get(f"/resumes/{rid}/export.docx").content[:2] == b"PK"
+
+
+def test_generation_with_long_summary_returns_422_without_provider(client, monkeypatch):
+    make_student(client)
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.username == "stu1"))
+        company = Company(name="企业", created_by=user.id)
+        db.add(company)
+        db.flush()
+        job = Job(title="实习岗", company_id=company.id, created_by=user.id)
+        db.add(job)
+        db.get(StudentProfile, user.id).summary = "长" * 150
+        db.commit()
+        jid = job.id
+
+    class Provider:
+        def chat_json(self, *args):
+            raise AssertionError("invalid source reached the provider")
+
+    from app.main import app
+    from app.services.llm import get_llm_client
+    monkeypatch.setitem(app.dependency_overrides, get_llm_client, Provider)
+
+    response = client.post("/resumes/generate", data={"job_id": jid})
+    assert response.status_code == 422
+    assert "请精简资料" in response.text and "120" in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(Resume)) is None

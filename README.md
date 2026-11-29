@@ -12,7 +12,11 @@ python -m venv .venv
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
-按需填写会话密钥和教师邀请码。在 Windows 上使用完整本机模型演示，先完成 [本机免费模型配置](#windows-本机免费模型)。使用 DeepSeek 和 SiliconFlow 时，在本机 `.env` 中配置相应的密钥，再单进程启动应用。
+启动前，在本机私下运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成会话密钥，将结果填入 `.env` 的 `SESSION_SECRET`。密钥至少 32 字符，轮换后已有会话失效，用户需要重新登录。公网 HTTPS 部署设置 `SESSION_COOKIE_SECURE=true`，本机 HTTP 保持默认 `false`。
+
+需要开放教师注册时，用同样的命令单独生成随机邀请码并填入 `TEACHER_INVITE_CODE`，只向需要注册的教师私下提供。留空或使用历史示例值时，教师注册关闭。
+
+在 Windows 上使用完整本机模型演示，先完成 [本机免费模型配置](#windows-本机免费模型)。使用 DeepSeek 和 SiliconFlow 时，在本机 `.env` 中配置相应的密钥，再单进程启动应用。
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
@@ -97,7 +101,7 @@ TTS_VOICE="Microsoft Huihui Desktop"
 
 学生在“我的资料”填写可选电话/邮箱并主动授权后，教师导出才带入这两个字段。撤回或修改联系方式会使包含旧信息的任务失效，已下载文件无法撤回。任务24小时过期；私人简历与面试记录不会开放。
 
-已有数据库应先停服务执行 `python -m scripts.migrate_p4`，再单进程启动。排名与 CSV 可在基础服务中使用。AI 解释和批量简历生成依赖文本模型可用。教师注册需要 `TEACHER_INVITE_CODE`。
+已有数据库按 [交接说明](HANDOVER.md) 停服并补齐 P3、P4、P5 迁移，再单进程启动。排名与 CSV 可在基础服务中使用。AI 解释和批量简历生成依赖文本模型可用。教师注册需要 `TEACHER_INVITE_CODE`。
 
 详见 [P4运行及验证](docs/p4-verification.md)。
 

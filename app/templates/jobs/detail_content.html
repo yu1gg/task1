@@ -1,0 +1,101 @@
+<header class="job-detail-header">
+  <div class="job-detail-identity">
+    <span class="job-company-mark" aria-hidden="true">{{ job.company.name[:1] }}</span>
+    <div>
+      <p class="job-employer">{{ job.company.name }}{% if job.location %} · {{ job.location }}{% endif %}</p>
+      {% if embedded %}
+      <h2 id="job-detail-title">{{ job.title }}</h2>
+      {% else %}
+      <h1 id="job-detail-title">{{ job.title }}</h1>
+      {% endif %}
+    </div>
+    <span class="job-state{% if job.status == 'open' %} job-state-open{% endif %}">{{ "开放" if job.status == "open" else "已关闭" }}</span>
+  </div>
+  <dl class="job-facts">
+    <div><dt>薪资范围</dt><dd>{{ job.salary_range or "面议" }}</dd></div>
+    <div><dt>招聘人数</dt><dd>{{ job.headcount }} 人</dd></div>
+    <div><dt>截止日期</dt><dd>{{ job.deadline or "未设置" }}</dd></div>
+    <div><dt>期望到岗</dt><dd>{{ job.expected_start_date or "未设置" }}</dd></div>
+  </dl>
+
+  {% if quota_error %}<div class="alert alert-warning" role="alert">{{ quota_error }}</div>{% endif %}
+  {% if can_edit or (user and (user.role == 'teacher' or (user.role == 'student' and job.status == 'open'))) %}
+  <div class="job-detail-actions">
+    {% if user.role == 'teacher' %}
+    <a class="btn btn-primary" href="/teacher/jobs/{{ job.id }}/matches">学生匹配与批量简历</a>
+    {% endif %}
+    {% if user.role == 'student' and job.status == 'open' %}
+    <a class="btn btn-primary" href="/resumes?job_id={{ job.id }}">按此岗位生成简历</a>
+    <a class="btn btn-outline-primary" href="/interviews?job_id={{ job.id }}">按此岗位语音面试</a>
+    {% endif %}
+    {% if can_edit %}
+    <a class="btn btn-outline-secondary" href="/jobs/{{ job.id }}/edit">编辑岗位</a>
+    <a class="btn btn-outline-secondary" href="/jobs/{{ job.id }}/skills">编辑技能</a>
+    <form method="post" action="/jobs/{{ job.id }}/extract-skills"
+          onsubmit="return confirm('AI 分析会替换当前技能，确定继续？')">
+      <button class="btn btn-outline-primary" type="submit">AI 分析技能</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if can_edit %}<p class="form-hint mb-0 mt-3">今日剩余 {{ quota_remaining }} 次 AI 技能提取，额度于北京时间 00:00 重置。</p>{% endif %}
+</header>
+
+{% set section_heading = "h3" if embedded else "h2" %}
+{% if user and user.role == 'student' %}
+<section class="job-detail-section" aria-labelledby="job-match-title">
+  <{{ section_heading }} id="job-match-title">我的匹配情况</{{ section_heading }}>
+  {% if match is none %}
+  <p class="mb-2">先完善你的技能资料，才能计算匹配度。</p>
+  <a class="btn btn-sm btn-primary" href="/profile">完善资料</a>
+  {% elif not match.has_job_skills %}
+  <p class="text-muted mb-0">岗位技能尚未分析，暂时无法计算匹配度。</p>
+  {% else %}
+  <div class="d-flex align-items-baseline gap-2 mb-2">
+    <span class="job-match-score">{{ match.score }}%</span>
+    <span class="text-muted">匹配度</span>
+  </div>
+  {% if match.gaps %}
+  <div class="fw-semibold mb-2">待补齐技能</div>
+  <ul class="mb-0 ps-3">
+    {% for gap in match.gaps %}
+    <li>{{ gap.name }}：{{ gap.student_level }} / {{ gap.required_level }}（{% if gap.importance == 'must' %}必须{% else %}加分{% endif %}）</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="text-success mb-0">技能要求已全部达到。</p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="job-detail-section" aria-labelledby="job-description-title">
+  <{{ section_heading }} id="job-description-title">岗位描述</{{ section_heading }}>
+  <p class="job-detail-text">{{ job.description or "暂无描述" }}</p>
+</section>
+<section class="job-detail-section" aria-labelledby="job-requirements-title">
+  <{{ section_heading }} id="job-requirements-title">岗位要求</{{ section_heading }}>
+  <p class="job-detail-text">{{ job.requirements or "暂无要求" }}</p>
+</section>
+<section class="job-detail-section" aria-labelledby="job-skills-title">
+  <{{ section_heading }} id="job-skills-title">技能要求</{{ section_heading }}>
+  {% if job.skills %}
+  <div class="table-responsive">
+    <table class="table mb-0" aria-labelledby="job-skills-title">
+      <thead><tr><th scope="col">技能</th><th scope="col">类别</th><th scope="col">重要性</th><th scope="col">要求等级</th></tr></thead>
+      <tbody>
+      {% for skill in job.skills %}
+        <tr>
+          <td>{{ skill.name }}</td>
+          <td>{{ skill.category }}</td>
+          <td>{% if skill.importance == 'must' %}<span class="badge text-bg-danger">必须</span>{% else %}<span class="badge text-bg-secondary">加分</span>{% endif %}</td>
+          <td>{{ skill.required_level }} / 5</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="text-muted mb-0">岗位技能尚未分析。</p>
+  {% endif %}
+</section>

@@ -1,17 +1,19 @@
 import logging
 from json import JSONDecodeError
+from typing import Annotated
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth import get_current_user, require_user
 from app.db import get_db
-from app.http_params import DatabaseId
+from app.http_params import DatabaseId, SQLITE_INT_MAX
 from app.models import Company, Job, JobSkill, StudentProfile, User
 from app.services import quota
 from app.services.job_skills import extract_job_skills
@@ -47,15 +49,44 @@ def can_edit_company(user: User, company: Company) -> bool:
 @router.get("")
 def list_jobs(
     request: Request,
+    user: User | None = Depends(get_current_user),
     db: Session = Depends(get_db),
+    q: Annotated[str, Query(max_length=120)] = "",
+    location: Annotated[str, Query(max_length=80)] = "",
+    job_id: Annotated[int | None, Query(ge=1, le=SQLITE_INT_MAX)] = None,
 ):
-    jobs = db.scalars(
-        select(Job)
-        .options(selectinload(Job.company), selectinload(Job.skills))
-        .where(Job.status == "open")
-        .order_by(Job.created_at.desc())
+    q = q.strip()
+    locations = db.scalars(
+        select(Job.location)
+        .where(Job.status == "open", Job.location.is_not(None), Job.location != "")
+        .distinct()
+        .order_by(Job.location)
     ).all()
-    return render(request, "jobs/list.html", {"jobs": jobs})
+    query = (
+        select(Job)
+        .options(selectinload(Job.company))
+        .where(Job.status == "open")
+        .order_by(Job.created_at.desc(), Job.id.desc())
+    )
+    if q:
+        query = query.join(Job.company).where(
+            or_(Job.title.contains(q, autoescape=True), Company.name.contains(q, autoescape=True))
+        )
+    if location:
+        query = query.where(Job.location == location)
+    jobs = db.scalars(query).all()
+    selected_job = next((job for job in jobs if job.id == job_id), jobs[0] if jobs else None)
+    filters = {"q": q, "location": location}
+    context = {
+        "jobs": jobs,
+        "locations": locations,
+        **filters,
+        "filter_query": urlencode({key: value for key, value in filters.items() if value}),
+        "selected_job": selected_job,
+    }
+    if selected_job is not None:
+        context.update(job_detail_context(db, user, selected_job))
+    return render(request, "jobs/list.html", context)
 
 
 @router.get("/new")
@@ -151,6 +182,18 @@ def job_detail(
 
 def detail_page(job_id, request, db, user, error=None):
     job = get_job_or_404(db, job_id)
+    response = render(
+        request,
+        "jobs/detail.html",
+        {**job_detail_context(db, user, job), "quota_error": error.detail if error else None},
+        status_code=error.status_code if error else 200,
+    )
+    if error:
+        response.headers.update(error.headers)
+    return response
+
+
+def job_detail_context(db: Session, user: User | None, job: Job) -> dict:
     can_edit = bool(user and can_edit_job(user, job))
 
     match = None
@@ -159,21 +202,12 @@ def detail_page(job_id, request, db, user, error=None):
         if profile is not None:
             match = compute_match(profile.skills_json or [], job.skills)
 
-    response = render(
-        request,
-        "jobs/detail.html",
-        {
-            "job": job,
-            "can_edit": can_edit,
-            "match": match,
-            "quota_remaining": quota.remaining(db, user.id, quota.JOB_SKILLS) if can_edit else None,
-            "quota_error": error.detail if error else None,
-        },
-        status_code=error.status_code if error else 200,
-    )
-    if error:
-        response.headers.update(error.headers)
-    return response
+    return {
+        "job": job,
+        "can_edit": can_edit,
+        "match": match,
+        "quota_remaining": quota.remaining(db, user.id, quota.JOB_SKILLS) if can_edit else None,
+    }
 
 
 @router.get("/{job_id}/edit")

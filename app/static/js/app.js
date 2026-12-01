@@ -1,4 +1,16 @@
 document.addEventListener("DOMContentLoaded", () => {
+  const jobResults = document.querySelector(".job-results-list");
+  const selectedJob = jobResults?.querySelector(".job-result-link[aria-current]");
+  if (selectedJob) {
+    const listBounds = jobResults.getBoundingClientRect();
+    const itemBounds = selectedJob.getBoundingClientRect();
+    if (itemBounds.top < listBounds.top) {
+      jobResults.scrollTop += itemBounds.top - listBounds.top;
+    } else if (itemBounds.bottom > listBounds.bottom) {
+      jobResults.scrollTop += itemBounds.bottom - listBounds.bottom;
+    }
+  }
+
   document.querySelectorAll("[data-add-skill-row]").forEach((button) => {
     button.addEventListener("click", () => {
       const tbody = document.querySelector("#skill-rows");

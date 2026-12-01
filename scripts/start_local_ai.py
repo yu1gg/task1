@@ -1,5 +1,6 @@
 """Start and supervise this project's free local AI services on Windows."""
 
+import argparse
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 TEXT_URL = "http://127.0.0.1:11434/v1"
 SPEECH_URL = "http://127.0.0.1:8766/v1"
+DEFAULT_WEBSITE_PORT = 8000
 HEALTH_TOKEN_ENV = "LOCAL_AI_HEALTH_TOKEN"
 HEALTH_TOKEN_HEADER = "X-Local-AI-Health-Token"
 LOCAL_SETTINGS = {
@@ -150,7 +152,7 @@ class Service:
             print(f"{self.name} restart failed: {error}", file=sys.stderr, flush=True)
 
 
-def configured_services(environment, ollama):
+def configured_services(environment, ollama, website_port=DEFAULT_WEBSITE_PORT):
     def local_model(data):
         return any(
             item["name"] == environment["LLM_MODEL"] and item["size"] > 0
@@ -170,18 +172,19 @@ def configured_services(environment, ollama):
         Service("Local speech", 8766, "/healthz", lambda data: data == {
             "status": "ok", "service": "task1-local-speech",
         }, [*python, "--serve", "speech"]),
-        Service("Website", 8000, "/healthz/local-ai", lambda data: data == expected_website,
-                [*python, "--serve", "website"], drain_timeout=WEBSITE_DRAIN_TIMEOUT,
+        Service("Website", website_port, "/healthz/local-ai", lambda data: data == expected_website,
+                [*python, "--serve", "website", "--port", str(website_port)],
+                drain_timeout=WEBSITE_DRAIN_TIMEOUT,
                 health_token=environment[HEALTH_TOKEN_ENV]),
     ]
 
 
-def start_services():
+def start_services(website_port=DEFAULT_WEBSITE_PORT):
     environment = child_environment(dotenv_values(ROOT / ".env", interpolate=False), os.environ)
     ollama = shutil.which("ollama")
     if ollama is None:
         raise RuntimeError("Ollama executable was not found")
-    services = configured_services(environment, ollama)
+    services = configured_services(environment, ollama, website_port=website_port)
     try:
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             for service in services:
@@ -190,7 +193,7 @@ def start_services():
                 else:
                     service.launch(client, environment)
 
-            print("Local project: http://127.0.0.1:8000/", flush=True)
+            print(f"Local project: http://localhost:{website_port}/", flush=True)
             while True:
                 for service in services:
                     service.monitor(client, environment)
@@ -202,10 +205,13 @@ def start_services():
             service.stop()
 
 
-def serve(role):
+def serve(role, website_port=DEFAULT_WEBSITE_PORT):
     import uvicorn
 
-    module, port = {"website": ("app.main:app", 8000), "speech": ("scripts.local_speech:app", 8766)}[role]
+    module, port = {
+        "website": ("app.main:app", website_port),
+        "speech": ("scripts.local_speech:app", 8766),
+    }[role]
     server = uvicorn.Server(uvicorn.Config(module, host="127.0.0.1", port=port, workers=1, proxy_headers=False))
     if os.name == "nt":
         signal.signal(signal.SIGBREAK, server.handle_exit)
@@ -213,10 +219,16 @@ def serve(role):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=DEFAULT_WEBSITE_PORT, help="website port (default: 8000)")
+    parser.add_argument("--serve", choices=("speech", "website"), help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535 or args.port in (8766, 11434):
+        parser.error("--port must be between 1 and 65535 and different from the AI service ports")
     try:
-        if sys.argv[1:2] == ["--serve"] and len(sys.argv) == 3:
-            serve(sys.argv[2])
+        if args.serve:
+            serve(args.serve, args.port)
         else:
-            start_services()
+            start_services(args.port)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         sys.exit(str(error))

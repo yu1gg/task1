@@ -1,49 +1,76 @@
 {% extends "base.html" %}
 {% block title %}岗位{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/jobs.css?v=1">{% endblock %}
 {% block content %}
 <header class="jobs-heading">
   <div>
-    <h1 class="page-title mb-0">岗位</h1>
-    {% if user and user.role == 'teacher' and jobs %}
-    <p class="text-muted mb-0 mt-1">在对应岗位查看学生排名或创建简历导出任务。</p>
-    {% endif %}
+    <h1 class="page-title mb-0">岗位探索</h1>
+    <p class="text-muted mb-0 mt-1">{% if user and user.role == 'teacher' %}浏览开放岗位，查看学生匹配与批量简历。{% else %}浏览开放岗位，了解岗位要求和所需技能。{% endif %}</p>
   </div>
   {% if user %}
   <a class="btn btn-primary" href="/jobs/new">发布岗位</a>
   {% endif %}
 </header>
 
-{% if jobs %}
-<div class="row g-3">
-  {% for job in jobs %}
-  <div class="col-md-6">
-    <article class="card job-tile h-100">
-      <div class="card-body">
-        <div class="job-tile-heading">
-          <div>
-            <h2 class="h5 mb-1"><a class="job-title stretched-link" href="/jobs/{{ job.id }}">{{ job.title }}</a></h2>
-            <div class="form-hint">{{ job.company.name }}{% if job.location %} · {{ job.location }}{% endif %}</div>
-          </div>
-          {% if job.deadline %}<span class="badge text-bg-light">截止 {{ job.deadline }}</span>{% endif %}
-        </div>
-        {% if job.description %}
-        <p class="card-text text-muted mt-3 mb-2">{{ job.description[:90] }}{% if job.description|length > 90 %}…{% endif %}</p>
-        {% endif %}
-        <div class="form-hint mt-2">
-          招聘 {{ job.headcount }} 人
-          {% if job.skills %} · {{ job.skills|length }} 项技能要求{% else %} · 技能待分析{% endif %}
-        </div>
-      </div>
-      {% if user and user.role == 'teacher' %}
-      <div class="job-tile-actions">
-        <a class="btn btn-outline-primary btn-sm" href="/teacher/jobs/{{ job.id }}/matches" aria-label="查看学生匹配：{{ job.title }}">查看学生匹配</a>
-      </div>
-      {% endif %}
-    </article>
+<form class="jobs-filters card" method="get" action="/jobs" role="search" aria-label="筛选岗位">
+  <div>
+    <label class="form-label" for="job-search">关键词</label>
+    <input class="form-control" id="job-search" name="q" type="search" placeholder="搜索岗位名称或企业" maxlength="120" value="{{ q }}">
   </div>
-  {% endfor %}
+  <div>
+    <label class="form-label" for="job-location">工作地点</label>
+    <select class="form-select" id="job-location" name="location">
+      <option value="">全部地点</option>
+      {% if location and location not in locations %}
+      <option value="{{ location }}" selected>{{ location }}</option>
+      {% endif %}
+      {% for option in locations %}
+      <option value="{{ option }}"{% if option == location %} selected{% endif %}>{{ option }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn btn-primary" type="submit">搜索</button>
+  {% if q or location %}<a class="btn btn-outline-secondary" href="/jobs">清除筛选</a>{% endif %}
+</form>
+
+{% if selected_job %}
+<div class="jobs-browser">
+  <section class="card job-results" aria-labelledby="job-results-title">
+    <header class="job-results-header">
+      <h2 id="job-results-title">开放岗位</h2>
+      <span>{{ jobs|length }} 个</span>
+    </header>
+    <ul class="job-results-list">
+      {% for item in jobs %}
+      <li class="job-result{% if item.id == selected_job.id %} is-selected{% endif %}">
+        <a class="job-result-link" href="/jobs?{% if filter_query %}{{ filter_query }}&amp;{% endif %}job_id={{ item.id }}#job-detail"{% if item.id == selected_job.id %} aria-current="true"{% endif %}>
+          <span class="job-company-mark" aria-hidden="true">{{ item.company.name[:1] }}</span>
+          <span class="job-result-info">
+            <strong>{{ item.title }}</strong>
+            <span>{{ item.company.name }}{% if item.location %} · {{ item.location }}{% endif %}</span>
+            {% if item.salary_range %}<span>{{ item.salary_range }}</span>{% endif %}
+          </span>
+        </a>
+        {% if user and user.role == 'teacher' %}
+        <a class="job-match-link" href="/teacher/jobs/{{ item.id }}/matches" aria-label="查看学生匹配：{{ item.title }}">查看学生匹配</a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  <article class="card job-detail" id="job-detail" aria-labelledby="job-detail-title" tabindex="-1">
+    {% with embedded=true %}{% include "jobs/detail_content.html" %}{% endwith %}
+  </article>
 </div>
 {% else %}
-<div class="card"><p class="workspace-empty">{% if user %}还没有开放岗位，点击「发布岗位」开始。{% else %}还没有开放岗位。{% endif %}</p></div>
+<div class="card jobs-empty">
+  {% if q or location %}
+  <h2>没有符合筛选条件的岗位</h2>
+  <p class="mb-0 text-muted">试试其他关键词或工作地点。</p>
+  {% else %}
+  <h2>还没有开放岗位</h2>
+  {% if user %}<p class="mb-0 text-muted">点击「发布岗位」添加招聘机会。</p>{% endif %}
+  {% endif %}
+</div>
 {% endif %}
 {% endblock %}

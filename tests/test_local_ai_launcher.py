@@ -82,6 +82,17 @@ def test_website_probe_sends_token_to_website_only():
     assert requests == [(11434, None), (8766, None), (8000, "fixture")]
 
 
+def test_website_port_changes_probe_and_child_command_only_for_website():
+    from scripts.start_local_ai import child_environment, configured_services
+
+    env = child_environment(local_values(), {})
+    ollama, speech, website = configured_services(env, "ollama.exe", website_port=8011)
+
+    assert (ollama.port, speech.port, website.port) == (11434, 8766, 8011)
+    assert website.command[-4:] == ["--serve", "website", "--port", "8011"]
+    assert speech.command[-2:] == ["--serve", "speech"]
+
+
 def test_only_website_process_receives_health_token(monkeypatch):
     from unittest.mock import MagicMock
     from scripts import start_local_ai
@@ -137,7 +148,7 @@ def test_launcher_drains_website_before_owned_dependencies(monkeypatch):
         return service
 
     services = [fake_service(name) for name in ("model", "speech", "website")]
-    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable: services)
+    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable, website_port: services)
     monkeypatch.setattr(start_local_ai, "dotenv_values", lambda *args, **kwargs: local_values())
     monkeypatch.setattr(start_local_ai.shutil, "which", lambda name: "ollama")
     def interrupt(seconds):
@@ -163,7 +174,7 @@ def test_launcher_monitors_when_all_services_are_adopted(monkeypatch):
         monitor=lambda client, env: monitors.append("poll"),
         stop=lambda: None,
     )
-    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable: [service])
+    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable, website_port: [service])
     monkeypatch.setattr(start_local_ai, "dotenv_values", lambda *args, **kwargs: local_values())
     monkeypatch.setattr(start_local_ai.shutil, "which", lambda name: "ollama")
     def interrupt(seconds):

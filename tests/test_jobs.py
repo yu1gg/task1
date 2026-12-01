@@ -101,6 +101,77 @@ def test_job_list_shows_open_jobs(client):
     assert "发布岗位" in response.text
 
 
+def test_job_browser_defaults_to_newest_and_can_select_another_job(client):
+    make_teacher(client)
+    first = create_job(client, title="数据分析师", requirements="熟悉 SQL")
+    second = create_job(client, title="后端实习生", requirements="熟悉 FastAPI")
+    first_id = first.headers["location"].rsplit("/", 1)[-1]
+    second_id = second.headers["location"].rsplit("/", 1)[-1]
+
+    default = client.get("/jobs")
+    assert default.status_code == 200
+    assert f'href="/jobs?job_id={second_id}#job-detail" aria-current="true"' in default.text
+    assert "熟悉 FastAPI" in default.text
+    assert "熟悉 SQL" not in default.text
+
+    selected = client.get("/jobs", params={"job_id": first_id})
+    assert selected.status_code == 200
+    assert f'href="/jobs?job_id={first_id}#job-detail" aria-current="true"' in selected.text
+    assert "熟悉 SQL" in selected.text
+    assert "熟悉 FastAPI" not in selected.text
+
+
+def test_job_browser_filters_and_falls_back_to_first_visible_job(client):
+    make_teacher(client)
+    first = create_job(client, company_name="示例科技", title="数据分析师", location="杭州")
+    second = create_job(client, company_name="示例科技", title="后端实习生", location="北京")
+    create_job(client, company_name="其他公司", title="产品实习生", location="杭州")
+    first_id = first.headers["location"].rsplit("/", 1)[-1]
+    second_id = second.headers["location"].rsplit("/", 1)[-1]
+
+    response = client.get("/jobs", params={"q": " 示例科技 ", "location": "杭州", "job_id": second_id})
+    assert response.status_code == 200
+    assert f"job_id={first_id}#job-detail" in response.text
+    assert 'aria-current="true"' in response.text
+    assert "后端实习生" not in response.text
+    assert "产品实习生" not in response.text
+
+
+def test_job_browser_reports_no_matching_open_jobs(client):
+    make_teacher(client)
+    created = create_job(client, title="已关闭的岗位")
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    with SessionLocal() as db:
+        db.get(Job, job_id).status = "closed"
+        db.commit()
+
+    assert "还没有开放岗位" in client.get("/jobs").text
+    response = client.get("/jobs", params={"q": "已关闭", "job_id": job_id})
+    assert response.status_code == 200
+    assert "没有符合筛选条件的岗位" in response.text
+    assert "已关闭的岗位" not in response.text
+    assert client.get(f"/jobs/{job_id}").status_code == 200
+
+
+def test_job_browser_shows_student_match_and_actions_only_to_student(client):
+    make_teacher(client)
+    created = create_job(client)
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    client.post("/logout")
+
+    anonymous = client.get("/jobs")
+    assert "我的匹配情况" not in anonymous.text
+    assert f'href="/resumes?job_id={job_id}"' not in anonymous.text
+
+    make_student(client)
+    student = client.get("/jobs")
+    assert "我的匹配情况" in student.text
+    assert f'href="/resumes?job_id={job_id}"' in student.text
+    assert f'href="/interviews?job_id={job_id}"' in student.text
+    assert f'href="/jobs/{job_id}/edit"' not in student.text
+    assert student.headers["cache-control"] == "no-store"
+
+
 def test_student_creator_can_edit_own_job_and_company(client):
     make_student(client)
     response = create_job(

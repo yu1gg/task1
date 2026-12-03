@@ -1,0 +1,20 @@
+services:
+  app:
+    restart: "no"
+    volumes: !override
+      - windows_data:/data
+
+  caddy:
+    restart: "no"
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    volumes: !override
+      - type: bind
+        source: ./Caddyfile.windows
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  windows_data:

@@ -1,3 +1,6 @@
+import pytest
+
+
 def local_values():
     return {
         "DEEPSEEK_BASE_URL": "http://127.0.0.1:11434/v1",
@@ -132,13 +135,17 @@ def test_monitor_recovers_only_owned_processes_and_stops_after_limit(monkeypatch
     assert calls == ["stop", "launch"] * RESTART_LIMIT
 
 
-def test_launcher_drains_website_before_owned_dependencies(monkeypatch):
+@pytest.mark.parametrize("models_only, names", [
+    (False, ["model", "speech", "website"]),
+    (True, ["model", "speech"]),
+])
+def test_launcher_drains_owned_services_in_reverse_order(monkeypatch, capsys, models_only, names):
     from types import SimpleNamespace
     from scripts import start_local_ai
 
     events = []
     def fake_service(name):
-        service = SimpleNamespace(name=name, port=0, process=None, ready=lambda client: False)
+        service = SimpleNamespace(name=name, port=0, process=None, failures=0, ready=lambda client: False)
         def launch(client, environment):
             service.process = object()
             events.append("start " + name)
@@ -147,20 +154,55 @@ def test_launcher_drains_website_before_owned_dependencies(monkeypatch):
         service.stop = lambda: events.append("stop " + name)
         return service
 
-    services = [fake_service(name) for name in ("model", "speech", "website")]
-    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable, website_port: services)
+    def fake_services(env, executable, website_port, *, models_only=False):
+        names = ["model", "speech"] if models_only else ["model", "speech", "website"]
+        return [fake_service(name) for name in names]
+
+    monkeypatch.setattr(start_local_ai, "configured_services", fake_services)
     monkeypatch.setattr(start_local_ai, "dotenv_values", lambda *args, **kwargs: local_values())
     monkeypatch.setattr(start_local_ai.shutil, "which", lambda name: "ollama")
     def interrupt(seconds):
         raise KeyboardInterrupt
     monkeypatch.setattr(start_local_ai.time, "sleep", interrupt)
 
-    start_local_ai.start_services()
+    start_local_ai.start_services(models_only=models_only)
 
-    assert events == [
-        "start model", "start speech", "start website",
-        "stop website", "stop speech", "stop model",
-    ]
+    assert events == [f"start {name}" for name in names] + [f"stop {name}" for name in reversed(names)]
+    assert ("http://localhost:8000/" in capsys.readouterr().out) is not models_only
+
+
+def test_models_only_configuration_needs_no_website_health_token():
+    from scripts.start_local_ai import child_environment, configured_services
+
+    environment = child_environment(local_values(), {"LOCAL_AI_HEALTH_TOKEN": "unused token"}, models_only=True)
+    services = configured_services(environment, "ollama.exe", models_only=True)
+
+    assert [service.port for service in services] == [11434, 8766]
+    assert "LOCAL_AI_HEALTH_TOKEN" not in environment
+
+
+def test_models_only_exits_after_owned_service_exhausts_restarts(monkeypatch):
+    from unittest.mock import Mock
+    from scripts import start_local_ai
+
+    service = start_local_ai.Service("Local speech", 8766, "/healthz", bool, ["speech"])
+    monkeypatch.setattr(service, "ready", lambda client: True)
+    monkeypatch.setattr(service, "stop", Mock())
+
+    def fail_health(client, environment):
+        service.process = object()
+        service.failures = start_local_ai.HEALTH_FAILURE_LIMIT
+        service.restarts = start_local_ai.RESTART_LIMIT
+
+    monkeypatch.setattr(service, "monitor", fail_health)
+    monkeypatch.setattr(start_local_ai, "configured_services", lambda *args, **kwargs: [service])
+    monkeypatch.setattr(start_local_ai, "dotenv_values", lambda *args, **kwargs: local_values())
+    monkeypatch.setattr(start_local_ai.shutil, "which", lambda name: "ollama")
+    monkeypatch.setattr(start_local_ai.time, "sleep", Mock(side_effect=AssertionError("kept running")))
+
+    with pytest.raises(RuntimeError, match="Local speech"):
+        start_local_ai.start_services(models_only=True)
+    service.stop.assert_called_once()
 
 
 def test_launcher_monitors_when_all_services_are_adopted(monkeypatch):
@@ -174,7 +216,7 @@ def test_launcher_monitors_when_all_services_are_adopted(monkeypatch):
         monitor=lambda client, env: monitors.append("poll"),
         stop=lambda: None,
     )
-    monkeypatch.setattr(start_local_ai, "configured_services", lambda env, executable, website_port: [service])
+    monkeypatch.setattr(start_local_ai, "configured_services", lambda *args, **kwargs: [service])
     monkeypatch.setattr(start_local_ai, "dotenv_values", lambda *args, **kwargs: local_values())
     monkeypatch.setattr(start_local_ai.shutil, "which", lambda name: "ollama")
     def interrupt(seconds):

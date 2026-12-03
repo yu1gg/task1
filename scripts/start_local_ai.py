@@ -39,7 +39,7 @@ HEALTH_FAILURE_LIMIT = 3
 RESTART_LIMIT = 2
 
 
-def child_environment(local, inherited):
+def child_environment(local, inherited, *, models_only=False):
     for key, expected in (("DEEPSEEK_BASE_URL", TEXT_URL), ("SPEECH_BASE_URL", SPEECH_URL)):
         if local.get(key) != expected:
             raise ValueError(f"{key} must be {expected}")
@@ -51,14 +51,15 @@ def child_environment(local, inherited):
 
     environment = {key: value for key, value in inherited.items() if key.upper() not in BLOCKED_INHERITED}
     environment.update({key: local[key] for key in LOCAL_SETTINGS if local.get(key) is not None})
-    configured_token = next(
-        (value for key, value in inherited.items() if key.upper() == HEALTH_TOKEN_ENV),
-        local.get(HEALTH_TOKEN_ENV),
-    )
-    health_token = (configured_token or "").strip()
-    if any(not "!" <= character <= "~" for character in health_token):
-        raise ValueError(f"{HEALTH_TOKEN_ENV} must contain only visible ASCII characters")
-    environment[HEALTH_TOKEN_ENV] = health_token or token_urlsafe(32)
+    if not models_only:
+        configured_token = next(
+            (value for key, value in inherited.items() if key.upper() == HEALTH_TOKEN_ENV),
+            local.get(HEALTH_TOKEN_ENV),
+        )
+        health_token = (configured_token or "").strip()
+        if any(not "!" <= character <= "~" for character in health_token):
+            raise ValueError(f"{HEALTH_TOKEN_ENV} must contain only visible ASCII characters")
+        environment[HEALTH_TOKEN_ENV] = health_token or token_urlsafe(32)
     configured_bypass = environment.get("NO_PROXY") or next(
         (value for key, value in inherited.items() if key.upper() == "NO_PROXY"), ""
     )
@@ -152,7 +153,7 @@ class Service:
             print(f"{self.name} restart failed: {error}", file=sys.stderr, flush=True)
 
 
-def configured_services(environment, ollama, website_port=DEFAULT_WEBSITE_PORT):
+def configured_services(environment, ollama, website_port=DEFAULT_WEBSITE_PORT, *, models_only=False):
     def local_model(data):
         return any(
             item["name"] == environment["LLM_MODEL"] and item["size"] > 0
@@ -160,31 +161,39 @@ def configured_services(environment, ollama, website_port=DEFAULT_WEBSITE_PORT):
             for item in data["models"]
         )
 
+    python = [sys.executable, "-B", "-m", "scripts.start_local_ai"]
+    services = [
+        Service("Ollama", 11434, "/api/tags", local_model, [ollama, "serve"]),
+        Service("Local speech", 8766, "/healthz", lambda data: data == {
+            "status": "ok", "service": "task1-local-speech",
+        }, [*python, "--serve", "speech"]),
+    ]
+    if models_only:
+        return services
+
     expected_website = {
         "status": "ok", "service": "task1-local-ai",
         **{key.lower(): environment[key] for key in ("LLM_MODEL", "ASR_MODEL", "TTS_MODEL", "TTS_VOICE")},
         "llm_structured_output": environment.get("LLM_STRUCTURED_OUTPUT", "").lower() in
         {"1", "true", "yes", "on", "y", "t"},
     }
-    python = [sys.executable, "-B", "-m", "scripts.start_local_ai"]
-    return [
-        Service("Ollama", 11434, "/api/tags", local_model, [ollama, "serve"]),
-        Service("Local speech", 8766, "/healthz", lambda data: data == {
-            "status": "ok", "service": "task1-local-speech",
-        }, [*python, "--serve", "speech"]),
-        Service("Website", website_port, "/healthz/local-ai", lambda data: data == expected_website,
-                [*python, "--serve", "website", "--port", str(website_port)],
-                drain_timeout=WEBSITE_DRAIN_TIMEOUT,
-                health_token=environment[HEALTH_TOKEN_ENV]),
-    ]
+    services.append(Service(
+        "Website", website_port, "/healthz/local-ai", lambda data: data == expected_website,
+        [*python, "--serve", "website", "--port", str(website_port)],
+        drain_timeout=WEBSITE_DRAIN_TIMEOUT,
+        health_token=environment[HEALTH_TOKEN_ENV],
+    ))
+    return services
 
 
-def start_services(website_port=DEFAULT_WEBSITE_PORT):
-    environment = child_environment(dotenv_values(ROOT / ".env", interpolate=False), os.environ)
+def start_services(website_port=DEFAULT_WEBSITE_PORT, *, models_only=False):
+    environment = child_environment(
+        dotenv_values(ROOT / ".env", interpolate=False), os.environ, models_only=models_only,
+    )
     ollama = shutil.which("ollama")
     if ollama is None:
         raise RuntimeError("Ollama executable was not found")
-    services = configured_services(environment, ollama, website_port=website_port)
+    services = configured_services(environment, ollama, website_port, models_only=models_only)
     try:
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             for service in services:
@@ -193,10 +202,16 @@ def start_services(website_port=DEFAULT_WEBSITE_PORT):
                 else:
                     service.launch(client, environment)
 
-            print(f"Local project: http://localhost:{website_port}/", flush=True)
+            if models_only:
+                print("Local model services are ready", flush=True)
+            else:
+                print(f"Local project: http://localhost:{website_port}/", flush=True)
             while True:
                 for service in services:
                     service.monitor(client, environment)
+                    if (models_only and service.failures >= HEALTH_FAILURE_LIMIT
+                            and (service.process is None or service.restarts >= RESTART_LIMIT)):
+                        raise RuntimeError(f"{service.name} remains unavailable; restart the model launcher.")
                 time.sleep(2)
     except KeyboardInterrupt:
         pass
@@ -221,7 +236,9 @@ def serve(role, website_port=DEFAULT_WEBSITE_PORT):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_WEBSITE_PORT, help="website port (default: 8000)")
-    parser.add_argument("--serve", choices=("speech", "website"), help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--models-only", action="store_true", help="start only Ollama and the local speech service")
+    mode.add_argument("--serve", choices=("speech", "website"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or args.port in (8766, 11434):
         parser.error("--port must be between 1 and 65535 and different from the AI service ports")
@@ -229,6 +246,6 @@ if __name__ == "__main__":
         if args.serve:
             serve(args.serve, args.port)
         else:
-            start_services(args.port)
+            start_services(args.port, models_only=args.models_only)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         sys.exit(str(error))

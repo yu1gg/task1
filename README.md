@@ -24,6 +24,12 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 
 打开 <http://127.0.0.1:8000>。数据库健康检查位于 `/healthz`。新库由应用初始化，已有旧库按 [交接说明](HANDOVER.md) 停机备份并迁移。同一数据库运行一个应用实例。
 
+## Docker 公网部署
+
+香港 Ubuntu 云服务器运行网站，Caddy 提供 HTTPS 和邀请访问。本机 Windows 继续运行 Ollama、Whisper 和语音合成。正式上线需要云主机、公网 IP 和域名。启动、邀请凭证、现有数据迁移及备份恢复命令见 [Docker 部署手册](docs/docker-deployment.md)。
+
+没有服务器和域名时，可以让 Windows 电脑常开，用 Docker Desktop 和 Tailscale Funnel 提供 HTTPS 地址。完成 [Windows 本机公网部署](docs/windows-funnel-deployment.md) 的首次配置后，双击 [start-career-platform.cmd](start-career-platform.cmd) 启动项目。
+
 ## 种子数据
 
 ```bash
@@ -49,7 +55,7 @@ python -m scripts.seed
 | P2 定制简历 | AI 摘选、编辑、A4 预览、DOCX 下载与浏览器打印保存 PDF 已实现，本机简历生成及下载已验证 |
 | P3 逐题语音面试 | 本机读题、样例音频上传、转写、评分、追问和五题报告已验证 |
 | P4 教师工作台 | 匹配排名、授权联系方式、批量简历 ZIP 和使用记录 CSV 已实现，本机匹配解释与 ZIP 导出已验证 |
-| P5 部署与交付 | 本机演示准备完成，公网部署、真人试用和课程交付待完成 |
+| P5 部署与交付 | 本机演示和 Docker 部署配置已就绪，正式公网部署、真人试用和课程交付待完成 |
 
 云端模型和实体麦克风仍待实测。逐题语音是否符合课程原视频要求待确认。 [开发进度](docs/PROGRESS.md) · [路线图](docs/ROADMAP.md) · [架构](docs/ARCHITECTURE.md) · [技术决策](docs/DECISIONS.md)
 

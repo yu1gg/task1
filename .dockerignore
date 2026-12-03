@@ -1,0 +1,15 @@
+# Allow only files that the application image copies.
+**
+!Dockerfile
+!requirements.txt
+!app/
+!app/**
+!scripts/
+!scripts/__init__.py
+!scripts/migrate_p*.py
+!scripts/backup_deployment.py
+
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.db*

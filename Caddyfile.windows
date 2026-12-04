@@ -1,0 +1,7 @@
+http://:8080 {
+	reverse_proxy app:8000 {
+		header_up -Authorization
+		# The loopback-facing Funnel forwards from its public HTTPS endpoint.
+		header_up X-Forwarded-Proto https
+	}
+}

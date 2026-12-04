@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}校友工作台{% endblock %}
+{% block content %}
+<header class="workspace-banner">
+  <div class="workspace-intro">
+    <p class="workspace-role">校友工作台</p>
+    <h1>欢迎回来，{{ user.real_name }}</h1>
+    <p>你可以把知道的实习和招聘岗位分享给学弟学妹。</p>
+    <a class="btn btn-primary" href="/jobs/new">发布岗位</a>
+  </div>
+</header>
+
+<section class="card workspace-panel" aria-labelledby="alumni-jobs-title">
+  <div class="workspace-panel-header">
+    <h2 id="alumni-jobs-title">最新岗位</h2>
+  </div>
+  {% if jobs %}
+  <ul class="workspace-list">
+    {% for job in jobs %}
+    <li>
+      <a class="workspace-row" href="/jobs/{{ job.id }}">
+        <span>
+          <strong>{{ job.title }}</strong>
+          <small>{{ job.company.name }}{% if job.location %} · {{ job.location }}{% endif %}</small>
+        </span>
+        <span class="workspace-arrow" aria-hidden="true">→</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="workspace-empty">还没有岗位，去发布第一个岗位吧。</p>
+  {% endif %}
+</section>
+{% endblock %}

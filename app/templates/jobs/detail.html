@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }}{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/jobs.css?v=1">{% endblock %}
+{% block content %}
+<p class="job-detail-return"><a href="/jobs{% if job.status == 'open' %}?job_id={{ job.id }}{% endif %}">← 返回岗位列表</a></p>
+<article class="card job-detail job-detail-standalone" id="job-detail" aria-labelledby="job-detail-title">
+  {% include "jobs/detail_content.html" %}
+</article>
+{% endblock %}

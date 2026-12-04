@@ -1,0 +1,90 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 6m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+      DATABASE_URL: sqlite:////data/app.db
+      DATA_DIR: /data
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env.docker}
+      SESSION_COOKIE_SECURE: "true"
+      TEACHER_INVITE_CODE: ${TEACHER_INVITE_CODE:-}
+      FORWARDED_ALLOW_IPS: ${CADDY_PROXY_IP:-172.31.247.2}
+      DEEPSEEK_API_KEY: local-ollama
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:?set the Windows Ollama private URL}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+      LLM_STRUCTURED_OUTPUT: ${LLM_STRUCTURED_OUTPUT:-true}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      SILICONFLOW_API_KEY: local-speech
+      SPEECH_BASE_URL: ${SPEECH_BASE_URL:?set the Windows speech private URL}
+      ASR_MODEL: whisper-small
+      TTS_MODEL: windows-sapi
+      TTS_VOICE: Microsoft Huihui Desktop
+      SPEECH_TIMEOUT_SECONDS: ${SPEECH_TIMEOUT_SECONDS:-60}
+      SPEECH_MAX_RETRIES: ${SPEECH_MAX_RETRIES:-2}
+      NO_PROXY: "*"
+      no_proxy: "*"
+    volumes:
+      - type: bind
+        source: ${APP_DATA_PATH:-./deploy-data}
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    networks:
+      - web
+    logging:
+      driver: local
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in .env.docker}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${INVITE_CREDENTIALS_DIR:-./deploy-secrets}
+        target: /etc/caddy/deploy-secrets
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      web:
+        ipv4_address: ${CADDY_PROXY_IP:-172.31.247.2}
+    logging:
+      driver: local
+
+networks:
+  web:
+    ipam:
+      config:
+        - subnet: ${CADDY_PROXY_SUBNET:-172.31.247.0/29}
+          ip_range: ${CADDY_DYNAMIC_RANGE:-172.31.247.4/30}
+
+volumes:
+  caddy_data:
+  caddy_config:

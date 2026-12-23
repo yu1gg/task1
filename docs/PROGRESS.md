@@ -15,6 +15,10 @@
 
 已建立项目概览、架构、路线图、进度与技术决策五份维护文档。
 
+### Windows 公网入口验证（2026-12-23）
+
+[Windows 启动脚本](windows-funnel-deployment.md)已加入公网 HTTPS 检测和后台重连。通过公网入口验证了 Edge 桌面和模拟手机的首页、注册、登录及未登录跳转，重复启动只保留一个监控进程。全量测试通过 435 项，断线恢复采用隔离测试。详见[验证记录](../.icm/tasks/windows-funnel.md)。正式云端部署、移动端录音及公网并发仍待验收。
+
 ### P5 隔离验证基线
 
 - 在 `beca281` 的临时副本执行 `python -B -m pytest -p no:cacheprovider --disable-warnings`，结果为 **222 项通过、717 条警告，70.09 秒**。真实转码测试使用本机 ffmpeg 和 ffprobe。

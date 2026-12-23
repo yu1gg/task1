@@ -44,10 +44,36 @@ foreach ($taskMigration in @('p3','p4','p5')) {
 
 ## 3. 一键启动并开放 HTTPS 访问
 
-完成首次配置和数据导入后，在资源管理器双击 [start-career-platform.cmd](../start-career-platform.cmd)。脚本启动 Docker Desktop、Ollama、语音服务、网站容器和反向代理，检查容器能访问本机模型，再启用或沿用 Tailscale Funnel。启动成功后窗口会显示 HTTPS 地址。
+完成首次配置和数据导入后，在资源管理器双击 [start-career-platform.cmd](../start-career-platform.cmd)。脚本启动 Docker Desktop、Ollama、语音服务、网站容器和反向代理，检查容器能访问本机模型，再启动 Tailscale 托盘并启用或沿用 Funnel。
+
+看到 `Public HTTPS verified via` 和 `Website ready` 后可分享显示的 HTTPS 地址。按回车关闭启动窗口，后台监控继续运行。电脑浏览器如果受系统代理影响，可在启动窗口输入 **B** 并回车，用单独的 Edge 窗口直连网站。该窗口使用独立配置目录，需重新登录，窗口内的请求不经过代理。脚本不改 Windows 系统代理和 Clash。
+
+启动器向阿里公共 DNS 查询公开域名的 IPv4 地址，必要时换用腾讯 DNSPod。它跳过本机、私网和 Tailscale 内网地址，最多尝试四个不同的公网地址。curl 直连时仍按原域名验证 HTTPS 证书。至少一个公网入口的 `/healthz` 返回 HTTP 200 且应用和数据库状态均为 `ok`，才会报告成功。两家公共 DNS 均不可用时会报告无法验证。检测覆盖本机到公网入口的链路，各地运营商及客户端代理仍可能影响访问。
 
 网站容器和模型按需启动。Windows 重启后，登录并双击脚本以恢复服务。重复双击时，脚本会检测已运行的服务。首次启用 Funnel 时，按启动窗口提示完成浏览器授权。 [Tailscale Funnel 文档](https://tailscale.com/docs/reference/tailscale-cli/funnel)
 
 用手机流量确认首页、注册页和登录页可以直接打开，未登录时打开个人资料会跳到登录页，登录后可录音，再分享网址。
 
-暂停外部访问时运行 `tailscale funnel --https=443 off`。部署更新前先安排备份，保留 Compose 的数据卷。
+## 4. 自动恢复与暂停
+
+后台监控随启动器启动，同一 Windows 会话只运行一个。约 30 秒后进行首次检查，正常时每次检查结束后等待 60 秒。检查失败后从 15 秒起逐步延长等待，最长 120 秒。监控会重新打开退出的 Tailscale 托盘、尝试连接离线节点、恢复缺失的 Funnel 映射，并再次检查公网。连续失败三次后，下轮会额外尝试一次 `tailscale up`。已有启动记录时，启动期间离线也会按上次域名重试。
+
+监控锁定启动时的域名，只恢复指向项目 `127.0.0.1:8080` 的 HTTPS 入口。登录失效、需要人工授权、其他路由占用 443 时，请按提示处理后重新双击。网站或模型被手动关闭时也需要重新双击。监控不会自行安装服务或设置开机启动。
+
+在仓库根目录的 PowerShell 中查看日志或停止监控。停止监控后网站仍可访问。
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\CareerPlatform\funnel.log" -Tail 15
+.\start-career-platform.cmd stop
+```
+
+**暂停外部访问前先停止监控**，否则入口可能被自动恢复。确认看到 `Monitor stopped` 后，用本机 Tailscale CLI 执行 `tailscale funnel --https=443 off`。如果命令不在 PATH 中，可在 PowerShell 运行以下命令定位已安装的 CLI。
+
+```powershell
+$service = Get-CimInstance Win32_Service -Filter "Name = 'Tailscale'"
+if ($service.PathName -match '^"?(.+?\.exe)') {
+    & (Join-Path (Split-Path -Parent $Matches[1]) 'tailscale.exe') funnel --https=443 off
+}
+```
+
+部署更新前先安排备份，保留 Compose 的数据卷。更新监控脚本时，先停止监控再重新双击以加载新版本。

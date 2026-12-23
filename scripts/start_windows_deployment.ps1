@@ -1,4 +1,7 @@
+param([string]$WatchDomain, [switch]$StopMonitor, [switch]$OfferBrowser)
+
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\windows_funnel.ps1"
 
 function Find-Executable($name, $fallbacks) {
     $command = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -57,67 +60,25 @@ function Start-ModelTask {
     if ($task.State -ne 'Running') { Start-ScheduledTask -TaskName $taskName -TaskPath '\' }
 }
 
-function Get-TailscaleState {
-    $state = & $tailscale status --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read Tailscale status.' }
-    return $state
-}
-
-function Start-PublicSite {
-    $state = Get-TailscaleState
-    if ($state.BackendState -ne 'Running') {
-        $tray = Join-Path (Split-Path -Parent $tailscale) 'tailscale-ipn.exe'
-        $sessionId = (Get-Process -Id $PID).SessionId
-        $activeTray = Get-Process -Name tailscale-ipn -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId
-        if (-not $activeTray -and (Test-Path -LiteralPath $tray -PathType Leaf)) {
-            Start-Process -FilePath $tray -WindowStyle Hidden
-        }
-        & $tailscale up --timeout=45s
-        if ($LASTEXITCODE -ne 0) { throw 'Could not connect to Tailscale. Complete any sign-in prompt and run the script again.' }
-        Wait-Until 'the Tailscale account (sign in from the tray if prompted)' 30 {
-            $current = Get-TailscaleState
-            $current.BackendState -eq 'Running' -and $current.Self.DNSName
-        }
-        $state = Get-TailscaleState
-    }
-    if (-not $state.Self.DNSName) {
-        throw 'Sign in to Tailscale and connect this computer, then run the script again.'
-    }
-    $domain = $state.Self.DNSName.TrimEnd('.')
-    $binding = "${domain}:443"
-    $local = 'http://127.0.0.1:8080'
-    $funnel = & $tailscale funnel status --json | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'Could not check the Tailscale Funnel configuration.' }
-    $site = $funnel.Web.$binding
-    if ($site -and $site.Handlers.'/'.Proxy -ne $local) { throw "Port 443 already serves another Tailscale site for $domain." }
-    if ($funnel.AllowFunnel.$binding -ne $true) {
-        if ($site -and @($site.Handlers.PSObject.Properties).Count -ne 1) {
-            throw 'This Tailscale site has other routes. Review its configuration before making it public.'
-        }
-        & $tailscale funnel --bg --https=443 $local
-        if ($LASTEXITCODE -ne 0) { throw 'Could not enable Funnel. Check Tailscale for a sign-in or approval prompt.' }
-    }
-    Wait-Until 'the HTTPS website' 60 { Test-Http "https://$domain/healthz" }
-    Write-Host "Website ready: https://$domain/"
-}
-
 $repo = Split-Path -Parent $PSScriptRoot
 $lock = [System.Threading.Mutex]::new($false, 'Local\CareerPlatformWindowsStartup')
 $locked = $false
 try {
-    try { $locked = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
-    if (-not $locked) { Write-Host 'The project is already starting in another window.'; return }
+    if (-not $WatchDomain) {
+        try { $locked = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
+        if (-not $locked) { throw 'The project is already starting in another window.' }
+    }
+    if ($StopMonitor) {
+        Stop-FunnelMonitor
+        Write-Host 'Monitor stopped. The current Funnel stays online until you turn it off.'
+        return
+    }
 
     Push-Location -LiteralPath $repo
     try {
         $python = Join-Path $repo '.venv\Scripts\python.exe'
-        foreach ($file in @($python, '.env', '.env.docker.windows')) {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file. Follow the Windows deployment setup first." }
-        }
-
         $desktopRoots = @((Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop'), (Join-Path $env:ProgramFiles 'Docker\Docker'))
         $docker = Find-Executable 'docker.exe' ($desktopRoots | ForEach-Object { Join-Path $_ 'resources\bin\docker.exe' })
-        $desktop = Find-Executable 'Docker Desktop.exe' ($desktopRoots | ForEach-Object { Join-Path $_ 'Docker Desktop.exe' })
         $curl = Find-Executable 'curl.exe'
         $tailscaleService = Get-CimInstance Win32_Service -Filter "Name = 'Tailscale'"
         $tailscalePath = $null
@@ -125,6 +86,15 @@ try {
             $tailscalePath = Join-Path (Split-Path -Parent $Matches[1]) 'tailscale.exe'
         }
         $tailscale = Find-Executable 'tailscale.exe' @($tailscalePath)
+        if ($WatchDomain) {
+            Watch-PublicSite $WatchDomain
+            return
+        }
+
+        foreach ($file in @($python, '.env', '.env.docker.windows')) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file. Follow the Windows deployment setup first." }
+        }
+        $desktop = Find-Executable 'Docker Desktop.exe' ($desktopRoots | ForEach-Object { Join-Path $_ 'Docker Desktop.exe' })
 
         Write-Host 'Starting the local text and speech models...'
         Start-ModelTask
@@ -178,15 +148,37 @@ with urlopen(settings.speech_base_url.removesuffix('/v1') + '/healthz', timeout=
         if ($LASTEXITCODE -ne 0) { throw 'The model checks from the website container failed.' }
 
         Write-Host 'Checking Tailscale and the public HTTPS address...'
-        if ($tailscaleService.State -ne 'Running') { Start-Service -Name Tailscale }
-        Start-PublicSite
+        Assert-ProjectProxy
+        try {
+            $domain = Connect-PublicSite
+        } catch {
+            # When starting offline, only retry a deployment previously seen on this computer.
+            $previous = Get-Content -LiteralPath $domainFile -Raw -ErrorAction SilentlyContinue
+            if ($previous -match $domainPattern) {
+                Start-FunnelMonitor $previous
+                Write-Warning "Background retries active for $previous. Log: $monitorLog"
+            }
+            throw
+        }
+        Start-FunnelMonitor $domain
+        Write-Host "Background monitor active. Log: $monitorLog"
+        Write-Host 'To stop monitoring, run start-career-platform.cmd stop'
+        $relay = Get-PublicRelay $domain
+        Write-Host "Public HTTPS verified via $relay"
+        Write-Host "Website ready: https://$domain/"
     } finally {
         Pop-Location
     }
 } catch {
+    if ($WatchDomain) { Write-MonitorLog "Monitor failed: $($_.Exception.Message)" }
     [Console]::Error.WriteLine("Startup failed: $($_.Exception.Message)")
     exit 1
 } finally {
     if ($locked) { $lock.ReleaseMutex() }
     $lock.Dispose()
+}
+
+if ($OfferBrowser) {
+    $choice = Read-Host 'Enter B to open a direct Edge window for this site, or press Enter to close'
+    if ($choice -eq 'B') { Open-CareerBrowser $domain }
 }
